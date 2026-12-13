@@ -62,7 +62,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev \
-            xvfb libgl1-mesa-dri libegl1 libmpv2
+            xvfb libgl1-mesa-dri libegl1 libxkbcommon-x11-0 libmpv2
 
       - name: Tools (macOS)
         if: runner.os == 'macOS'
@@ -90,6 +90,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           mkdir smoke && tar -C smoke -xzf stremio-native/dist/stremio-native-linux-x86_64.tar.gz
+          smoke/stremio-native/stremio-native --check-mpv
           STREMIO_TIMING=1 timeout 45 xvfb-run -a -s "-screen 0 1280x800x24" smoke/stremio-native/stremio-native || true
           log=~/.local/share/stremio-native/stremio-native.log
           cat "$log"
@@ -99,6 +100,10 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           mkdir smoke && ditto -x -k stremio-native/dist/stremio-native-macos-arm64.zip smoke
+          # libmpv and what it links load from inside the app, not Homebrew's.
+          otool -L smoke/Stremio.app/Contents/Frameworks/*.dylib | grep -E "^\s+/(opt|usr/local)/" && exit 1
+          brew unlink mpv
+          smoke/Stremio.app/Contents/MacOS/stremio-native --check-mpv
           STREMIO_TIMING=1 smoke/Stremio.app/Contents/MacOS/stremio-native &
           pid=$!
           sleep 45
@@ -106,8 +111,6 @@ jobs:
           log="$HOME/Library/Application Support/stremio-native/stremio-native.log"
           cat "$log"
           grep -q "first frame" "$log"
-          # libmpv and what it links load from inside the app.
-          otool -L smoke/Stremio.app/Contents/Frameworks/libmpv.2.dylib | grep -v "@loader_path\|/usr/lib\|/System" | tail -n +2 | tee /dev/stderr | (! grep -q .)
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

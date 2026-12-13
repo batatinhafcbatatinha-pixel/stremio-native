@@ -14,7 +14,7 @@ From [Releases](https://github.com/batatinhafcbatatinha-pixel/stremio-native/rel
 - **Linux (x86_64):** `stremio-native-linux-x86_64.tar.gz`; extract it and run
   `./install.sh` (puts it in `~/.local`, with a menu entry that also opens
   `stremio://` links). Video needs the system's libmpv:
-  `sudo apt install libmpv2` (Ubuntu/Debian), `sudo dnf install mpv-libs`
+  `sudo apt install libmpv2 libxkbcommon-x11-0` (Ubuntu/Debian), `sudo dnf install mpv-libs`
   (Fedora), `sudo pacman -S mpv` (Arch).
 - **macOS (Apple Silicon, 11 or newer):** `stremio-native-macos-arm64.zip`;
   extract it and drag `Stremio.app` to Applications. libmpv comes inside the

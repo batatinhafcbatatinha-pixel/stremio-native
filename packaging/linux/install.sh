@@ -2,7 +2,7 @@
 # Installs Stremio for this user: the program in ~/.local/opt/stremio-native,
 # a link in ~/.local/bin and the menu entry (which also opens stremio:// and,
 # when nothing else does, magnet: links). Needs libmpv from the system:
-#   Ubuntu/Debian: sudo apt install libmpv2     Fedora: sudo dnf install mpv-libs
+#   Ubuntu/Debian: sudo apt install libmpv2 libxkbcommon-x11-0     Fedora: sudo dnf install mpv-libs
 #   Arch: sudo pacman -S mpv
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)

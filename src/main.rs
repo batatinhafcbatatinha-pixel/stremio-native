@@ -78,6 +78,12 @@ fn save_geometry(app: &App) {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     settings::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // For packaging checks: is libmpv found and working? (exit code)
+    if args.first().map(String::as_str) == Some("--check-mpv") {
+        let mpv = mpv::Mpv::new(&[("vo", "null"), ("ao", "null")])?;
+        println!("{}", mpv.get_string("mpv-version").unwrap_or_default());
+        return Ok(());
+    }
     // One instance: a later one hands its link to this one and quits.
     let Ok(instance) = integrations::single_instance(&args) else { return Ok(()) };
     settings::stage("single instance");
