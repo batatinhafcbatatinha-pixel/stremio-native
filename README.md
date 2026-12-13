@@ -63,8 +63,13 @@ Not carried over:
 - **RTX Video Super Resolution / True HDR** (`d3d11vpp`): needs mpv's
   Direct3D 11 output; mpv's render API, which draws the video under the
   interface, is OpenGL only.
-- The web fork's extras that were never part of the shell (X-Ray, watch
-  together, cinema room, frame strip, themes).
+- The web fork's extras that were never part of the shell. Missing here:
+  X-Ray, watch together and the cinema room, frame preview on the seek bar,
+  themes, Discover filters, recommendations and similar titles, lists,
+  statistics, live TV, the technical panel, AI subtitles, recap/credits
+  skipping (only the intro from stremio-core), switching to the next source
+  when one fails, subtitle language remembered per series, A-B repeat and
+  extensions. The interface is in Portuguese only.
 - **A streaming server for other devices.** The old shell also ran Stremio's
   Node server on port 11470, which phones and TVs on the network could use.
   This app streams torrents inside itself and serves only itself. To give
