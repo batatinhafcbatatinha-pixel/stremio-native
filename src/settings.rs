@@ -1,0 +1,137 @@
+//! The app's own settings (the account's live in stremio-core): window,
+//! player, integrations, and the internet speed learnt from playback.
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub window: Option<(i32, i32, u32, u32)>,
+    pub maximized: bool,
+    /// Anime4K preset: "off", "a", "b", "c", "a-fast", "b-fast", "c-fast".
+    pub anime4k: String,
+    pub hardware_decoding: bool,
+    pub discord: bool,
+    /// Subgen on this PC or another: speech for subtitle timing, human subtitles.
+    pub subgen_url: String,
+    /// Internet speed learnt from playback (Mbps), 0 before any.
+    pub speed_mbps: f64,
+    pub sort: String,
+    pub check_updates: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            window: None,
+            maximized: false,
+            anime4k: "off".into(),
+            hardware_decoding: true,
+            discord: true,
+            subgen_url: "http://127.0.0.1:7861".into(),
+            speed_mbps: 0.0,
+            sort: "best".into(),
+            check_updates: true,
+        }
+    }
+}
+
+static DIR: OnceLock<PathBuf> = OnceLock::new();
+static CURRENT: Mutex<Option<Settings>> = Mutex::new(None);
+
+/// Where the app keeps its data: %APPDATA%\stremio-native (or ~/.local/share).
+pub fn data_dir() -> PathBuf {
+    DIR.get_or_init(|| {
+        let base = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("stremio-native");
+        let _ = std::fs::create_dir_all(&dir);
+        dir
+    })
+    .clone()
+}
+
+fn file() -> PathBuf {
+    data_dir().join("settings.json")
+}
+
+pub fn get() -> Settings {
+    let mut current = CURRENT.lock().unwrap();
+    current
+        .get_or_insert_with(|| std::fs::read_to_string(file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default())
+        .clone()
+}
+
+pub fn update(f: impl FnOnce(&mut Settings)) {
+    let mut settings = get();
+    f(&mut settings);
+    if let Ok(text) = serde_json::to_string_pretty(&settings) {
+        let _ = std::fs::write(file(), text);
+    }
+    *CURRENT.lock().unwrap() = Some(settings);
+}
+
+/// Before any playback: a common home connection.
+pub const DEFAULT_MBPS: f64 = 30.0;
+
+pub fn speed_mbps() -> f64 {
+    let s = get().speed_mbps;
+    if s > 0.0 { s } else { DEFAULT_MBPS }
+}
+
+/// Learnt speed, like the TV, web and Android apps: the fastest download of a
+/// session raises it at once; a slower session lowers it gently; a link that
+/// stopped to load puts it below that file's bitrate.
+pub struct SpeedSession {
+    start: Option<f64>,
+    peak: f64,
+    ceiling: f64,
+}
+
+impl SpeedSession {
+    pub fn new() -> Self {
+        SpeedSession { start: Some(get().speed_mbps).filter(|s| *s > 0.0), peak: 0.0, ceiling: f64::MAX }
+    }
+
+    pub fn record(&mut self, bytes_per_second: f64) {
+        let mbps = (bytes_per_second * 8.0 / 1e6).min(self.ceiling);
+        if mbps <= self.peak || mbps <= 0.0 {
+            return;
+        }
+        self.peak = mbps;
+        let value = self.start.map(|s| mbps.max(s * 0.85 + mbps * 0.15)).unwrap_or(mbps);
+        update(|s| s.speed_mbps = value);
+    }
+
+    /// A link stopped to load a file of `bitrate_mbps`.
+    pub fn stalled(&mut self, bitrate_mbps: f64) {
+        if bitrate_mbps <= 0.0 {
+            return;
+        }
+        let ceiling = bitrate_mbps * 0.9;
+        self.ceiling = self.ceiling.min(ceiling);
+        self.peak = self.peak.min(self.ceiling);
+        if speed_mbps() > ceiling {
+            update(|s| s.speed_mbps = ceiling);
+        }
+    }
+}
+
+/// Appends a line to stremio-native.log (the release build has no console).
+pub fn log(message: impl std::fmt::Display) {
+    use std::io::Write;
+    let path = data_dir().join("stremio-native.log");
+    // Kept small: started over past 1 MB.
+    let append = std::fs::metadata(&path).map(|m| m.len() < 1_000_000).unwrap_or(true);
+    let file = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(&path);
+    if let Ok(mut file) = file {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let _ = writeln!(file, "{now} {message}");
+    }
+    eprintln!("{message}");
+}

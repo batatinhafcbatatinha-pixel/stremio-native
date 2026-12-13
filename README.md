@@ -19,20 +19,38 @@ it has little documentation outside Zed, and it has no supported way on
 Windows to put an external video surface (mpv) under the interface. Slint
 does this with `Window::set_rendering_notifier`.
 
-## Stages
+## What it does (parity with the old shell)
 
-1. **Player** — Slint window, mpv video underneath, controls. *(this commit)*
-2. **Core** — stremio-core on Tokio: login, home catalogs, search, details,
-   streams (with the "best overall" sort), library, continue watching.
-3. **Torrents without Node** — librqbit inside the app; the TV and web keep
-   the Node server.
-4. **Subtitles** — addon subtitles, automatic timing (the consensus engine,
-   ported from the TV app like the Android one), language → provider menu.
-5. **Polish** — settings, accounts, keyboard and remote control, installer.
+| Old shell (stremio-shell-ng + web UI) | Here |
+|---|---|
+| Home, discover, library, search, details, continue watching | Slint screens over stremio-core's models |
+| Streams with "Melhor combinação" and the other sorts | `streams.rs`, the same calibrated rule as web, TV and Android |
+| Login (e-mail or phone QR), logout, account sync | stremio-core `Ctx` and `Link` |
+| Addons: installed, install by URL / `stremio://`, catalog, remove | stremio-core |
+| Player: seek, volume, audio tracks, subtitles, delay, speed, frame step, keys, skip intro, next episode / binge, resume, progress sync | libmpv + stremio-core `Player` |
+| Subtitles always in time | `subtitles.rs` (consensus engine; speech from Subgen for links, or from three video-less mpv samplers, always for torrents playing in the app); subtitles whose provider already lost characters ("t�buas") rank after clean ones |
+| Torrents through Node's streaming server | librqbit inside the app, no Node. The cache is per playback (deleted on close) and its files are sparse, so only what was downloaded takes disk space; a torrent larger than the free space is ranked after the ones that fit and marked "Não cabe no disco" |
+| Mini player, picture in picture, fullscreen | mpv drawn into a texture and copied to the corner; winit window level |
+| Single instance; `magnet:`, `stremio://`, `.torrent` and files open in the running window | local socket + registry links |
+| Tray icon, window size/position kept, splash | tray-icon, `settings.json` |
+| Discord Rich Presence, external player (VLC), update check | `integrations.rs` |
+| Anime4K, hardware decoding, quality scaling, user `mpv.conf` | mpv options; `mpv.conf` goes in `%APPDATA%\stremio-native` |
+
+Not carried over:
+
+- **RTX Video Super Resolution / True HDR** (`d3d11vpp`): needs mpv's
+  Direct3D 11 output; mpv's render API, which draws the video under the
+  interface, is OpenGL only.
+- The web fork's extras that were never part of the shell (X-Ray, watch
+  together, cinema room, frame strip, themes).
 
 ## Run
 
-    cargo build --release
-    target\release\stremio-native.exe <video URL or file> [title]
+    .\package.ps1          # build + dist\stremio-native with libmpv and shaders
+    stremio-native.exe [magnet: | stremio://... | file.torrent | video file or URL]
 
 `libmpv-2.dll` must be next to the executable or on `PATH`.
+
+Errors (torrent engine, core) go to `%APPDATA%\stremio-native\stremio-native.log`;
+`STREMIO_MPV_LOG=<file>` also writes mpv's log, `STREMIO_TORRENT_LOG=<file>`
+librqbit's.

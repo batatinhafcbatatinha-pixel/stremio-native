@@ -54,6 +54,9 @@ type Initialize = unsafe extern "C" fn(*mut Handle) -> c_int;
 type SetOptionString = unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int;
 type Command = unsafe extern "C" fn(*mut Handle, *mut *const c_char) -> c_int;
 type GetProperty = unsafe extern "C" fn(*mut Handle, *const c_char, c_int, *mut c_void) -> c_int;
+type GetPropertyString = unsafe extern "C" fn(*mut Handle, *const c_char) -> *mut c_char;
+type SetPropertyString = unsafe extern "C" fn(*mut Handle, *const c_char, *const c_char) -> c_int;
+type Free = unsafe extern "C" fn(*mut c_void);
 type SetProperty = unsafe extern "C" fn(*mut Handle, *const c_char, c_int, *mut c_void) -> c_int;
 type WaitEvent = unsafe extern "C" fn(*mut Handle, c_double) -> *mut Event;
 type Wakeup = unsafe extern "C" fn(*mut Handle);
@@ -71,6 +74,9 @@ struct Api {
     set_option_string: SetOptionString,
     command: Command,
     get_property: GetProperty,
+    get_property_string: GetPropertyString,
+    set_property_string: SetPropertyString,
+    free: Free,
     set_property: SetProperty,
     wait_event: WaitEvent,
     wakeup: Wakeup,
@@ -100,6 +106,9 @@ impl Api {
                 set_option_string: sym!("mpv_set_option_string"),
                 command: sym!("mpv_command"),
                 get_property: sym!("mpv_get_property"),
+                get_property_string: sym!("mpv_get_property_string"),
+                set_property_string: sym!("mpv_set_property_string"),
+                free: sym!("mpv_free"),
                 set_property: sym!("mpv_set_property"),
                 wait_event: sym!("mpv_wait_event"),
                 wakeup: sym!("mpv_wakeup"),
@@ -120,6 +129,7 @@ pub struct Mpv {
     api: Arc<Api>,
     handle: *mut Handle,
     events: Option<std::thread::JoinHandle<()>>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 unsafe impl Send for Mpv {}
@@ -136,8 +146,11 @@ impl Mpv {
             if handle.is_null() {
                 return Err("mpv_create failed".into());
             }
-            // Video goes through the render API into our window.
-            for (name, value) in [("vo", "libmpv")].iter().chain(options.iter()) {
+            // Video goes through the render API into our window, unless the
+            // caller says otherwise (vo=null: an audio-only sampler).
+            let default_vo = [("vo", "libmpv")];
+            let vo = if options.iter().any(|(n, _)| *n == "vo") { &[][..] } else { &default_vo[..] };
+            for (name, value) in vo.iter().chain(options.iter()) {
                 let (n, v) = (CString::new(*name).unwrap(), CString::new(*value).unwrap());
                 (api.set_option_string)(handle, n.as_ptr(), v.as_ptr());
             }
@@ -145,18 +158,22 @@ impl Mpv {
                 return Err("mpv_initialize failed".into());
             }
             // Drain mpv's event queue; the UI reads properties instead.
+            // mpv must not be destroyed while this thread waits on it: Drop
+            // raises `stop`, wakes the thread, joins it, then destroys.
             let events_api = api.clone();
             let ptr = SendPtr(handle);
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let stopping = stop.clone();
             let events = std::thread::spawn(move || {
                 let ptr = ptr;
                 loop {
                     let event = (events_api.wait_event)(ptr.0, -1.0);
-                    if event.is_null() || (*event).event_id == EVENT_SHUTDOWN {
+                    if stopping.load(std::sync::atomic::Ordering::SeqCst) || event.is_null() || (*event).event_id == EVENT_SHUTDOWN {
                         break;
                     }
                 }
             });
-            Ok(Mpv { api, handle, events: Some(events) })
+            Ok(Mpv { api, handle, events: Some(events), stop })
         }
     }
 
@@ -179,6 +196,28 @@ impl Mpv {
         let mut value: c_int = 0;
         let status = unsafe { (self.api.get_property)(self.handle, name.as_ptr(), FORMAT_FLAG, &mut value as *mut _ as *mut c_void) };
         (status >= 0).then_some(value != 0)
+    }
+
+    pub fn get_string(&self, name: &str) -> Option<String> {
+        let name = CString::new(name).unwrap();
+        unsafe {
+            let value = (self.api.get_property_string)(self.handle, name.as_ptr());
+            if value.is_null() {
+                return None;
+            }
+            let text = CStr::from_ptr(value).to_string_lossy().into_owned();
+            (self.api.free)(value as *mut c_void);
+            Some(text)
+        }
+    }
+
+    pub fn get_i64(&self, name: &str) -> Option<i64> {
+        self.get_string(name).and_then(|s| s.parse().ok())
+    }
+
+    pub fn set_string(&self, name: &str, value: &str) {
+        let (name, value) = (CString::new(name).unwrap(), CString::new(value).unwrap_or_default());
+        unsafe { (self.api.set_property_string)(self.handle, name.as_ptr(), value.as_ptr()) };
     }
 
     pub fn set_flag(&self, name: &str, value: bool) {
@@ -224,13 +263,12 @@ impl Mpv {
 
 impl Drop for Mpv {
     fn drop(&mut self) {
-        unsafe {
-            (self.api.wakeup)(self.handle);
-            (self.api.terminate_destroy)(self.handle);
-        }
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        unsafe { (self.api.wakeup)(self.handle) };
         if let Some(events) = self.events.take() {
             let _ = events.join();
         }
+        unsafe { (self.api.terminate_destroy)(self.handle) };
     }
 }
 
@@ -242,11 +280,17 @@ pub struct Renderer {
 }
 
 impl Renderer {
+    /// Into the window's framebuffer.
     pub fn render(&self, width: i32, height: i32) {
+        self.render_to(0, width, height, true)
+    }
+
+    /// Into framebuffer `fbo` (the mini player's texture), `flip` for the window's.
+    pub fn render_to(&self, fbo: i32, width: i32, height: i32, flip: bool) {
         unsafe {
             (self.api.render_update)(self.context);
-            let mut fbo = OpenGlFbo { fbo: 0, w: width, h: height, internal_format: 0 };
-            let mut flip: c_int = 1;
+            let mut fbo = OpenGlFbo { fbo, w: width, h: height, internal_format: 0 };
+            let mut flip: c_int = flip as c_int;
             let mut params = [
                 RenderParam { kind: RENDER_PARAM_OPENGL_FBO, data: &mut fbo as *mut _ as *mut c_void },
                 RenderParam { kind: RENDER_PARAM_FLIP_Y, data: &mut flip as *mut _ as *mut c_void },

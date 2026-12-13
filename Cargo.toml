@@ -1,16 +1,38 @@
 [package]
 name = "stremio-native"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "GPL-2.0-only"
-description = "Stremio Fork desktop app: native Rust UI (Slint), stremio-core, libmpv. No browser engine."
+description = "Stremio Fork desktop app: native Rust UI (Slint), stremio-core, libmpv, librqbit. No browser engine, no Node.js."
 
 [dependencies]
-slint = { version = "1.17", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+slint = { version = "1.17", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility", "unstable-winit-030"] }
+anyhow = "1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std"] }
 libloading = "0.8"
+glow = "0.16"
+# stremio-core and the native app core the Android app uses (actions in, JSON views out).
+stremio_mobile_core = { path = "../stremio-mobile/core", features = ["app"] }
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "8d63484ec1812cb97d12ef333dd96707264ddfc0", features = ["derive", "env-future-send"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json", "stream"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+url = "2"
+regex = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+# Torrents without Node: librqbit streams the file to mpv over HTTP range requests
+# (default-tls: Windows SChannel and CNG, no C toolchain needed).
+librqbit = { version = "8", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
+tray-icon = "0.21"
+discord-rich-presence = "0.2"
 
 [build-dependencies]
 slint-build = "1.17"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "0.1"
 
 [profile.release]
 opt-level = 3

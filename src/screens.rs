@@ -1,0 +1,988 @@
+//! The screens: core views (JSON) into the interface's models, and what the
+//! user does on them back into core actions. Runs on the interface thread.
+
+use crate::streams::{self, Debrid, Sort, StreamInfo};
+use crate::{backend, images, integrations, player, settings, Addon, App, Choice, Episode, Item, Row, Source};
+use serde_json::Value;
+use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+pub const HOME: i32 = 0;
+pub const DISCOVER: i32 = 1;
+pub const LIBRARY: i32 = 2;
+pub const SEARCH: i32 = 3;
+pub const ADDONS: i32 = 4;
+pub const SETTINGS: i32 = 5;
+pub const DETAILS: i32 = 6;
+
+pub const SORTS: [(Sort, &str, &str); 5] = [
+    (Sort::Best, "best", "Melhor combinação"),
+    (Sort::Addon, "addon", "Ordem dos addons"),
+    (Sort::Quality, "quality", "Qualidade"),
+    (Sort::Seeders, "seeders", "Seeders"),
+    (Sort::Size, "size", "Menor tamanho"),
+];
+
+pub const ANIME4K: [(&str, &str); 7] = [
+    ("off", "Desligado"),
+    ("a", "Modo A (HQ)"),
+    ("b", "Modo B (HQ)"),
+    ("c", "Modo C (HQ)"),
+    ("a-fast", "Modo A (rápido)"),
+    ("b-fast", "Modo B (rápido)"),
+    ("c-fast", "Modo C (rápido)"),
+];
+
+#[derive(Default)]
+struct Detail {
+    kind: String,
+    id: String,
+    title: String,
+    season: Option<i64>,
+    videos: Vec<Value>,
+    runtime_ms: Option<u64>,
+    images: [String; 3],
+}
+
+struct RawSource {
+    group: usize,
+    index: usize,
+    addon: String,
+    name: String,
+    description: String,
+    info: StreamInfo,
+}
+
+#[derive(Default)]
+struct Screens {
+    images: HashMap<String, Image>,
+    history: Vec<i32>,
+    board_loaded: usize,
+    search_loaded: usize,
+    detail: Detail,
+    sources: Vec<RawSource>,
+    addon_names: Vec<String>,
+    sort: usize,
+    addon_filter: usize,
+    library_kind: String,
+    library_types: Vec<String>,
+    discover_loaded: bool,
+    remote_loaded: bool,
+    link_code: String,
+    qr_url: String,
+    /// Sources as shown (group, index), kept while addons still answer.
+    shown: Vec<(usize, usize)>,
+    sources_loading: bool,
+    /// Sources that sent a debrid service's "not ready yet" clip this session.
+    not_ready: std::collections::HashSet<String>,
+    board_seen: bool,
+}
+
+thread_local! {
+    static S: RefCell<Screens> = RefCell::new(Screens::default());
+    static APP: RefCell<Option<slint::Weak<App>>> = const { RefCell::new(None) };
+}
+
+pub fn app() -> Option<App> {
+    APP.with(|a| a.borrow().as_ref().and_then(|w| w.upgrade()))
+}
+
+fn s<T>(f: impl FnOnce(&mut Screens) -> T) -> T {
+    S.with(|s| f(&mut s.borrow_mut()))
+}
+
+/// Addons sometimes send HTML entities ("O&apos;Dea").
+fn unescape(s: &str) -> String {
+    if !s.contains('&') {
+        return s.to_owned();
+    }
+    s.replace("&apos;", "'").replace("&#39;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+fn text(v: &Value, key: &str) -> String {
+    match v.get(key) {
+        Some(Value::String(s)) => unescape(s),
+        Some(Value::Number(n)) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    ModelRc::new(VecModel::from(items))
+}
+
+fn image(url: &str, height: u32) -> Image {
+    if url.is_empty() {
+        return Image::default();
+    }
+    if let Some(found) = s(|s| s.images.get(url).cloned()) {
+        return found;
+    }
+    images::want(url, height);
+    Image::default()
+}
+
+pub fn toast(message: &str) {
+    let Some(app) = app() else { return };
+    app.set_toast(message.into());
+    let message = message.to_owned();
+    slint::Timer::single_shot(std::time::Duration::from_secs(4), move || {
+        if let Some(app) = self::app() {
+            if app.get_toast() == message.as_str() {
+                app.set_toast("".into());
+            }
+        }
+    });
+}
+
+pub fn init(app: &App) {
+    APP.with(|a| *a.borrow_mut() = Some(app.as_weak()));
+    let config = settings::get();
+    let sort = SORTS.iter().position(|(_, key, _)| *key == config.sort).unwrap_or(0);
+    s(|s| s.sort = sort);
+    app.set_sort_names(model(SORTS.iter().map(|(_, _, name)| SharedString::from(*name)).collect()));
+    app.set_default_sort(sort as i32);
+    app.set_anime4k_modes(model(ANIME4K.iter().map(|(_, name)| SharedString::from(*name)).collect()));
+    app.set_anime4k_index(ANIME4K.iter().position(|(k, _)| *k == config.anime4k).unwrap_or(0) as i32);
+    app.set_hardware_decoding(config.hardware_decoding);
+    app.set_discord(config.discord);
+    app.set_check_updates(config.check_updates);
+    app.set_subgen_url(config.subgen_url.into());
+    app.set_version(env!("CARGO_PKG_VERSION").into());
+    app.set_data_dir(settings::data_dir().display().to_string().into());
+    refresh_speed();
+}
+
+pub fn refresh_speed() {
+    if let Some(app) = app() {
+        let learnt = settings::get().speed_mbps;
+        app.set_speed(if learnt > 0.0 { format!("{learnt:.0} Mbps") } else { format!("ainda não medida (usando {:.0} Mbps)", settings::DEFAULT_MBPS) }.into());
+    }
+}
+
+// ---- Core events ----
+
+pub fn on_core_event(json: &str) {
+    let Ok(event) = serde_json::from_str::<Value>(json) else { return };
+    match event.get("name").and_then(Value::as_str) {
+        Some("NewState") => {
+            for field in event.get("args").and_then(Value::as_array).into_iter().flatten() {
+                match field.as_str().unwrap_or("") {
+                    "board" => refresh_board(),
+                    "search" => refresh_search(),
+                    "continue_watching_preview" => refresh_continue(),
+                    "meta_details" => refresh_details(),
+                    "player" => player::on_player_state(),
+                    "discover" => refresh_discover(),
+                    "remote_addons" | "installed_addons" => refresh_addons(),
+                    "auth_link" => refresh_link(),
+                    "ctx" => {
+                        refresh_account();
+                        refresh_library();
+                        refresh_addons();
+                        refresh_continue();
+                    }
+                    "library" => refresh_library(),
+                    _ => {}
+                }
+            }
+        }
+        Some("CoreEvent") => on_event(event.get("args").unwrap_or(&Value::Null)),
+        _ => {}
+    }
+}
+
+fn on_event(event: &Value) {
+    let name = event.get("event").and_then(Value::as_str).unwrap_or("");
+    let args = event.get("args").unwrap_or(&Value::Null);
+    match name {
+        "UserAuthenticated" => {
+            toast("Conectado à sua conta.");
+            if let Some(app) = app() {
+                app.set_login_error("".into());
+            }
+            backend::load_board();
+        }
+        "UserLoggedOut" => toast("Você saiu da conta."),
+        "AddonInstalled" => toast("Addon instalado."),
+        "AddonUninstalled" => toast("Addon removido."),
+        "Error" => {
+            let error = args.get("error").unwrap_or(&Value::Null);
+            let message = error.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| error.to_string());
+            let source = args.get("source").and_then(|s| s.get("event")).and_then(Value::as_str).unwrap_or("");
+            crate::settings::log(format!("[core] {source}: {message}"));
+            if source == "UserAuthenticated" || source.contains("Auth") || source.contains("Login") {
+                if let Some(app) = app() {
+                    app.set_login_error(message.clone().into());
+                }
+            }
+            if !source.contains("Pull") && !source.contains("Sync") {
+                toast(&message);
+            }
+        }
+        _ => {}
+    }
+}
+
+// ---- Navigation ----
+
+pub fn navigate(page: i32) {
+    let Some(app) = app() else { return };
+    let current = app.get_page();
+    if current != page {
+        s(|s| s.history.push(current));
+    }
+    app.set_page(page);
+    match page {
+        HOME => backend::load_board(),
+        DISCOVER => {
+            if !s(|s| std::mem::replace(&mut s.discover_loaded, true)) {
+                backend::load_discover();
+            }
+            refresh_discover();
+        }
+        LIBRARY => refresh_library(),
+        ADDONS => {
+            if !s(|s| std::mem::replace(&mut s.remote_loaded, true)) {
+                backend::load_remote_addons();
+            }
+            refresh_addons();
+        }
+        SETTINGS => refresh_account(),
+        _ => {}
+    }
+}
+
+pub fn back() {
+    let Some(app) = app() else { return };
+    let previous = s(|s| s.history.pop()).unwrap_or(HOME);
+    app.set_page(previous);
+}
+
+pub fn search(query: &str) {
+    let query = query.trim();
+    if query.is_empty() {
+        return;
+    }
+    if let Some(link) = integrations::parse_link(query) {
+        if !matches!(link, integrations::Link::Search(_)) {
+            open_link(link);
+            return;
+        }
+    }
+    s(|s| s.search_loaded = 0);
+    if let Some(app) = app() {
+        app.set_search_rows(model(vec![]));
+    }
+    backend::search(query);
+    navigate(SEARCH);
+}
+
+pub fn open_link(link: integrations::Link) {
+    use integrations::Link;
+    match link {
+        Link::Detail { kind, id, video } => open_details(&kind, &id, video.as_deref()),
+        Link::Search(query) => {
+            if let Some(app) = app() {
+                app.set_query(query.clone().into());
+            }
+            search(&query);
+        }
+        Link::Addon(url) => install_addon(&url),
+        Link::Magnet(magnet) => player::play_direct(player::Direct::Torrent(librqbit::AddTorrent::from_url(magnet)), "Torrent".into()),
+        Link::TorrentFile(path) => match std::fs::read(&path) {
+            Ok(bytes) => player::play_direct(
+                player::Direct::Torrent(librqbit::AddTorrent::from_bytes(bytes)),
+                path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            ),
+            Err(e) => toast(&format!("Não foi possível ler o torrent: {e}")),
+        },
+        Link::Video(url) => {
+            let title = url.rsplit(['/', '\\']).next().unwrap_or(&url).to_owned();
+            player::play_direct(player::Direct::Url(url), title)
+        }
+    }
+}
+
+// ---- Images ----
+
+pub fn images_arrived() {
+    let ready = images::take_ready();
+    if ready.is_empty() {
+        return;
+    }
+    let Some(app) = app() else { return };
+    let urls: Vec<String> = ready.iter().map(|(u, _)| u.clone()).collect();
+    s(|s| {
+        if s.images.len() > 900 {
+            s.images.clear();
+        }
+        for (url, buffer) in ready {
+            s.images.insert(url, Image::from_rgba8(buffer));
+        }
+    });
+    let lookup = |url: &str| s(|s| s.images.get(url).cloned());
+    let patch = |items: &ModelRc<Item>| {
+        for i in 0..items.row_count() {
+            if let Some(mut item) = items.row_data(i) {
+                if urls.contains(&item.poster_url.to_string()) {
+                    if let Some(img) = lookup(&item.poster_url) {
+                        item.poster = img;
+                        items.set_row_data(i, item);
+                    }
+                }
+            }
+        }
+    };
+    for rows in [app.get_board(), app.get_search_rows()] {
+        for r in 0..rows.row_count() {
+            if let Some(row) = rows.row_data(r) {
+                patch(&row.items);
+            }
+        }
+    }
+    patch(&app.get_continue_watching());
+    patch(&app.get_discover_items());
+    patch(&app.get_library());
+    let [background, logo, poster] = s(|s| s.detail.images.clone());
+    for url in &urls {
+        if *url == background {
+            app.set_detail_background(lookup(url).unwrap_or_default());
+        }
+        if *url == logo {
+            app.set_detail_logo(lookup(url).unwrap_or_default());
+        }
+        if *url == poster {
+            app.set_detail_poster(lookup(url).unwrap_or_default());
+        }
+        if *url == s(|s| s.qr_url.clone()) {
+            app.set_link_qr(lookup(url).unwrap_or_default());
+        }
+    }
+}
+
+// ---- Rows and grids ----
+
+fn item(v: &Value, subtitle: &str) -> Item {
+    let poster = text(v, "poster");
+    Item {
+        id: text(v, "id").into(),
+        kind: text(v, "type").into(),
+        name: text(v, "name").into(),
+        poster: image(&poster, 222),
+        poster_url: poster.into(),
+        progress: (v.get("progress").and_then(Value::as_f64).unwrap_or(0.0) / 100.0) as f32,
+        video_id: text(v, "videoId").into(),
+        subtitle: subtitle.into(),
+    }
+}
+
+fn kind_label(kind: &str) -> String {
+    match kind {
+        "movie" => "Filmes".into(),
+        "series" => "Séries".into(),
+        "channel" => "Canais".into(),
+        "tv" => "TV".into(),
+        "anime" => "Anime".into(),
+        "other" => "Outros".into(),
+        other => {
+            let mut c = other.chars();
+            c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+        }
+    }
+}
+
+fn rows(view: &Value) -> Vec<Row> {
+    view.get("catalogs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|c| {
+            let state = text(c, "state");
+            let items: Vec<Item> = c.get("items").and_then(Value::as_array).into_iter().flatten().map(|i| item(i, "")).collect();
+            Row { title: text(c, "title").into(), items: model(items), loading: state == "loading" || state == "idle", failed: state == "error" }
+        })
+        .collect()
+}
+
+/// Updates rows in place when the count is the same (keeps each row's scroll).
+fn sync_rows(current: ModelRc<Row>, new: Vec<Row>, set: impl FnOnce(ModelRc<Row>)) {
+    if current.row_count() == new.len() && !new.is_empty() {
+        for (i, row) in new.into_iter().enumerate() {
+            current.set_row_data(i, row);
+        }
+    } else {
+        set(model(new));
+    }
+}
+
+fn refresh_board() {
+    let Some(app) = app() else { return };
+    let view = backend::view("board");
+    let new = rows(&view);
+    let count = new.len();
+    if count > 0 && !s(|s| std::mem::replace(&mut s.board_seen, true)) {
+        app.set_splash(false);
+    }
+    sync_rows(app.get_board(), new, |m| app.set_board(m));
+    if count > s(|s| s.board_loaded) {
+        s(|s| s.board_loaded = count);
+        backend::load_range("board", 0, count);
+    }
+}
+
+fn refresh_search() {
+    let Some(app) = app() else { return };
+    let new = rows(&backend::view("search"));
+    let count = new.len();
+    sync_rows(app.get_search_rows(), new, |m| app.set_search_rows(m));
+    if count > s(|s| s.search_loaded) {
+        s(|s| s.search_loaded = count);
+        backend::load_range("search", 0, count);
+    }
+}
+
+pub fn refresh_continue() {
+    let Some(app) = app() else { return };
+    let view = backend::view("continue_watching_preview");
+    let items: Vec<Item> = view.get("items").and_then(Value::as_array).into_iter().flatten().map(|i| item(i, "")).collect();
+    app.set_continue_watching(model(items));
+}
+
+fn choices(v: &Value) -> Vec<Choice> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Choice { label: kind_label(&text(c, "label")).into(), selected: c.get("selected").and_then(Value::as_bool).unwrap_or(false) })
+        .collect()
+}
+
+pub fn refresh_discover() {
+    let Some(app) = app() else { return };
+    let view = backend::discover_view();
+    if view.is_null() {
+        return;
+    }
+    app.set_discover_types(model(choices(&view["types"])));
+    let catalogs: Vec<Choice> = view["catalogs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Choice { label: text(c, "label").into(), selected: c["selected"].as_bool().unwrap_or(false) })
+        .collect();
+    app.set_discover_catalogs(model(catalogs));
+    let genres: Vec<Choice> = view["genres"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| Choice { label: text(c, "label").into(), selected: c["selected"].as_bool().unwrap_or(false) })
+        .collect();
+    app.set_discover_genres(model(genres));
+    let items: Vec<Item> = view["items"].as_array().into_iter().flatten().map(|i| item(i, "")).collect();
+    let current = app.get_discover_items();
+    // Next page: only the new items are added (keeps the scroll).
+    let same_start = current.row_count() > 0 && current.row_count() <= items.len() && current.row_data(0).map(|i| i.id == items[0].id).unwrap_or(false);
+    if same_start {
+        if let Some(vec) = current.as_any().downcast_ref::<VecModel<Item>>() {
+            for item in items.into_iter().skip(current.row_count()) {
+                vec.push(item);
+            }
+        }
+    } else {
+        app.set_discover_items(model(items));
+    }
+    app.set_discover_loading(view["loading"].as_bool().unwrap_or(false));
+}
+
+pub fn discover_more() {
+    if let Some(app) = app() {
+        if !app.get_discover_loading() {
+            app.set_discover_loading(true);
+            backend::discover_next_page();
+        }
+    }
+}
+
+pub fn refresh_library() {
+    let Some(app) = app() else { return };
+    let kind = s(|s| s.library_kind.clone());
+    let view = backend::library_view(&kind);
+    let types: Vec<String> = view["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
+    let mut chips = vec![Choice { label: "Todos".into(), selected: kind.is_empty() }];
+    chips.extend(types.iter().map(|t| Choice { label: kind_label(t).into(), selected: *t == kind }));
+    app.set_library_types(model(chips));
+    s(|s| s.library_types = types);
+    let items: Vec<Item> = view["items"].as_array().into_iter().flatten().map(|i| item(i, "")).collect();
+    app.set_library(model(items));
+}
+
+pub fn library_type(index: i32) {
+    let kind = if index <= 0 { String::new() } else { s(|s| s.library_types.get(index as usize - 1).cloned().unwrap_or_default()) };
+    s(|s| s.library_kind = kind);
+    refresh_library();
+}
+
+// ---- Details ----
+
+pub fn open_item(item: &Item) {
+    let video = if item.kind == "movie" {
+        Some(item.id.to_string())
+    } else if !item.video_id.is_empty() {
+        Some(item.video_id.to_string())
+    } else {
+        None
+    };
+    open_details(&item.kind, &item.id, video.as_deref());
+}
+
+pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
+    let Some(app) = app() else { return };
+    let video = video.map(str::to_owned).or_else(|| (kind == "movie").then(|| id.to_owned()));
+    s(|s| {
+        s.detail = Detail { kind: kind.into(), id: id.into(), ..Default::default() };
+        s.addon_filter = 0;
+        s.shown.clear();
+    });
+    app.set_detail_title("".into());
+    app.set_detail_background(Image::default());
+    app.set_detail_logo(Image::default());
+    app.set_detail_poster(Image::default());
+    app.set_detail_info("".into());
+    app.set_detail_genres("".into());
+    app.set_detail_description("".into());
+    app.set_detail_people("".into());
+    app.set_sources(model(vec![]));
+    app.set_episodes(model(vec![]));
+    app.set_seasons(model(vec![]));
+    app.set_streams_visible(video.is_some());
+    app.set_detail_series(kind != "movie");
+    app.set_detail_loading(true);
+    backend::load_meta(kind, id, video.as_deref());
+    navigate(DETAILS);
+}
+
+pub fn select_episode(episode: &Episode) {
+    let (kind, id) = s(|s| (s.detail.kind.clone(), s.detail.id.clone()));
+    backend::load_meta(&kind, &id, Some(&episode.id));
+    s(|s| {
+        s.addon_filter = 0;
+        s.shown.clear();
+    });
+    if let Some(app) = app() {
+        app.set_sources(model(vec![]));
+        app.set_streams_visible(true);
+    }
+}
+
+pub fn close_streams() {
+    let (kind, id) = s(|s| (s.detail.kind.clone(), s.detail.id.clone()));
+    backend::load_meta(&kind, &id, None);
+    if let Some(app) = app() {
+        app.set_streams_visible(false);
+    }
+}
+
+pub fn select_season(index: i32) {
+    let seasons = seasons_of(&s(|s| s.detail.videos.clone()));
+    if let Some(season) = seasons.get(index as usize) {
+        s(|s| s.detail.season = Some(*season));
+        show_episodes();
+    }
+}
+
+fn seasons_of(videos: &[Value]) -> Vec<i64> {
+    let mut seasons: Vec<i64> = videos.iter().filter_map(|v| v.get("season").and_then(Value::as_i64)).collect();
+    seasons.sort_by_key(|s| if *s == 0 { i64::MAX } else { *s });
+    seasons.dedup();
+    seasons
+}
+
+fn date(rfc3339: &str) -> String {
+    let d = rfc3339.get(..10).unwrap_or("");
+    let parts: Vec<&str> = d.split('-').collect();
+    if parts.len() == 3 { format!("{}/{}/{}", parts[2], parts[1], parts[0]) } else { String::new() }
+}
+
+fn show_episodes() {
+    let Some(app) = app() else { return };
+    let (videos, season, selected) = s(|s| (s.detail.videos.clone(), s.detail.season, String::new()));
+    let seasons = seasons_of(&videos);
+    let season = season.or_else(|| seasons.first().copied());
+    app.set_seasons(model(
+        seasons
+            .iter()
+            .map(|n| Choice { label: if *n == 0 { "Especiais".into() } else { format!("Temporada {n}").into() }, selected: Some(*n) == season })
+            .collect(),
+    ));
+    let watched = backend::watched_videos();
+    let episodes: Vec<Episode> = videos
+        .iter()
+        .filter(|v| seasons.is_empty() || v.get("season").and_then(Value::as_i64) == season)
+        .map(|v| {
+            let id = text(v, "id");
+            Episode {
+                title: { let t = text(v, "title"); if t.is_empty() { format!("Episódio {}", text(v, "episode")) } else { t } }.into(),
+                number: v.get("episode").and_then(Value::as_i64).unwrap_or(0) as i32,
+                released: date(&text(v, "released")).into(),
+                overview: text(v, "overview").replace('\n', " ").into(),
+                selected: id == selected,
+                watched: watched.contains(&id),
+                id: id.into(),
+            }
+        })
+        .collect();
+    app.set_episodes(model(episodes));
+}
+
+fn refresh_details() {
+    let Some(app) = app() else { return };
+    if app.get_page() != DETAILS && !player::active() {
+        return;
+    }
+    let view = backend::view("meta_details");
+    let meta = &view["meta"];
+    if meta.is_object() {
+        let id = text(meta, "id");
+        let matches = s(|s| s.detail.id == id || s.detail.id.is_empty());
+        if !matches {
+            return;
+        }
+        let title = text(meta, "name");
+        app.set_detail_title(title.clone().into());
+        let mut info = Vec::new();
+        for key in ["releaseInfo", "runtime"] {
+            let t = text(meta, key);
+            if !t.is_empty() {
+                info.push(t);
+            }
+        }
+        let rating = text(meta, "imdbRating");
+        if !rating.is_empty() {
+            info.push(format!("IMDb {rating}"));
+        }
+        app.set_detail_info(info.join("  ·  ").into());
+        let list = |key: &str| unescape(&meta[key].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "));
+        app.set_detail_genres(list("genres").into());
+        app.set_detail_description(text(meta, "description").into());
+        let mut people = Vec::new();
+        for (key, label) in [("directors", "Direção"), ("writers", "Roteiro"), ("cast", "Elenco")] {
+            let names = list(key);
+            if !names.is_empty() {
+                people.push(format!("{label}: {names}"));
+            }
+        }
+        app.set_detail_people(people.join("\n").into());
+        let images = [text(meta, "background"), text(meta, "logo"), text(meta, "poster")];
+        app.set_detail_background(image(&images[0], 720));
+        app.set_detail_logo(image(&images[1], 200));
+        app.set_detail_poster(image(&images[2], 400));
+        let videos: Vec<Value> = meta["videos"].as_array().cloned().unwrap_or_default();
+        let kind = text(meta, "type");
+        let series = kind != "movie" && videos.len() > 1;
+        app.set_detail_series(series);
+        let runtime_ms = backend::runtime_ms(&text(meta, "runtime"));
+        let selected = view["selectedVideoId"].as_str().map(str::to_owned);
+        s(|s| {
+            s.detail.title = title.clone();
+            s.detail.images = images;
+            s.detail.runtime_ms = runtime_ms;
+            if s.detail.season.is_none() {
+                s.detail.season = selected
+                    .as_ref()
+                    .and_then(|sel| videos.iter().find(|v| text(v, "id") == *sel))
+                    .and_then(|v| v.get("season").and_then(Value::as_i64))
+                    .or_else(|| seasons_of(&videos).first().copied());
+            }
+            s.detail.videos = videos.clone();
+        });
+        if series {
+            show_episodes();
+        }
+        let streams_title = match selected.as_ref().and_then(|sel| videos.iter().find(|v| text(v, "id") == *sel)) {
+            Some(v) if series => format!("T{}E{} · {}", text(v, "season"), text(v, "episode"), text(v, "title")),
+            _ => "Fontes".into(),
+        };
+        app.set_streams_title(streams_title.into());
+        app.set_streams_visible(selected.is_some());
+        app.set_detail_in_library(view["inLibrary"].as_bool().unwrap_or(false));
+    }
+    app.set_detail_loading(text(&view, "metaState") == "loading");
+    if text(&view, "metaState") == "error" {
+        app.set_detail_title("Não foi possível carregar este título.".into());
+    }
+
+    // Sources
+    let mut sources = Vec::new();
+    let mut loading = 0;
+    for (g, group) in view["streamGroups"].as_array().into_iter().flatten().enumerate() {
+        if text(group, "state") == "loading" {
+            loading += 1;
+        }
+        let addon = text(group, "addon");
+        for (i, st) in group["streams"].as_array().into_iter().flatten().enumerate() {
+            let name = text(st, "name");
+            let description = text(st, "description");
+            let torrent = text(st, "kind") == "torrent";
+            sources.push(RawSource { group: g, index: i, addon: addon.clone(), info: StreamInfo::parse(&name, &description, torrent), name, description });
+        }
+    }
+    let mut addons: Vec<String> = sources.iter().map(|r| r.addon.clone()).collect();
+    addons.dedup();
+    let mut seen = std::collections::HashSet::new();
+    addons.retain(|a| seen.insert(a.clone()));
+    let status = if loading > 0 {
+        format!("Buscando fontes em {loading} addon{}…", if loading > 1 { "s" } else { "" })
+    } else if sources.is_empty() && view["selectedVideoId"].is_string() {
+        "Nenhuma fonte encontrada nos seus addons.".into()
+    } else {
+        String::new()
+    };
+    app.set_sources_status(status.into());
+    s(|s| {
+        s.sources = sources;
+        s.sources_loading = loading > 0;
+        s.addon_names = addons;
+        if s.addon_filter > s.addon_names.len() {
+            s.addon_filter = 0;
+        }
+    });
+    show_sources();
+}
+
+fn badges(info: &StreamInfo) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    match info.debrid {
+        Some(Debrid::Cached) => parts.push("Debrid ⚡".into()),
+        Some(Debrid::Uncached) => parts.push("Debrid (baixando)".into()),
+        None => {}
+    }
+    if let Some(r) = info.resolution {
+        parts.push(if r >= 2160 { "4K".into() } else { format!("{r}p") });
+    }
+    if let Some(h) = info.hdr {
+        parts.push(h.into());
+    }
+    if let Some(c) = info.codec {
+        parts.push(c.into());
+    }
+    if let Some(b) = info.size_bytes {
+        parts.push(format!("{:.1} GB", b as f64 / 1e9));
+    }
+    if let Some(n) = info.seeders {
+        parts.push(format!("{n} seeders"));
+    }
+    if info.portuguese_audio {
+        parts.push("Áudio PT".into());
+    }
+    if info.pack {
+        parts.push("Pacote".into());
+    }
+    parts.join("  ·  ")
+}
+
+pub fn show_sources() {
+    let Some(app) = app() else { return };
+    let (sort, filter, addons, runtime) = s(|s| (s.sort, s.addon_filter, s.addon_names.clone(), s.detail.runtime_ms));
+    let mut chips = vec![Choice { label: "Todos".into(), selected: filter == 0 }];
+    chips.extend(addons.iter().enumerate().map(|(i, a)| Choice { label: a.into(), selected: filter == i + 1 }));
+    app.set_source_addons(model(chips));
+    app.set_source_sorts(model(SORTS.iter().enumerate().map(|(i, (_, _, name))| Choice { label: (*name).into(), selected: i == sort }).collect()));
+    let list = s(|s| {
+        let chosen: Vec<&RawSource> = s.sources.iter().filter(|r| filter == 0 || addons.get(filter - 1) == Some(&r.addon)).collect();
+        let infos: Vec<StreamInfo> = chosen.iter().map(|r| r.info.clone()).collect();
+        let speed = settings::speed_mbps();
+        // A torrent plays from a cache on the disk: one larger than the free
+        // space stops when the disk fills, so it is not the best choice here.
+        let free = crate::torrent::free_space(&settings::data_dir());
+        let too_big = |i: usize| {
+            let info = &infos[i];
+            info.torrent && info.debrid.is_none() && info.size_bytes.zip(free).is_some_and(|(size, free)| size > free)
+        };
+        let not_ready = |i: usize| s.not_ready.contains(&source_key(&chosen[i].name, &chosen[i].description));
+        let fits_first = |order: Vec<usize>| -> Vec<usize> {
+            let (fits, big): (Vec<usize>, Vec<usize>) = order.into_iter().partition(|&i| !too_big(i) && !not_ready(i));
+            fits.into_iter().chain(big).collect()
+        };
+        let mut order = streams::rank(&infos, SORTS[sort].0, runtime, speed);
+        if SORTS[sort].0 == Sort::Best {
+            order = fits_first(order);
+        }
+        let best = fits_first(streams::rank(&infos, Sort::Best, runtime, speed)).first().copied();
+        // While addons still answer, what is on screen stays in place (no row
+        // moves under the pointer); the full order comes when all answered.
+        if s.sources_loading && !s.shown.is_empty() {
+            let key = |i: usize| (chosen[i].group, chosen[i].index);
+            let mut stable: Vec<usize> = s.shown.iter().filter_map(|k| (0..chosen.len()).find(|&i| key(i) == *k)).collect();
+            let rest: Vec<usize> = order.iter().copied().filter(|i| !stable.contains(i)).collect();
+            stable.extend(rest);
+            order = stable;
+        }
+        s.shown = order.iter().map(|&i| (chosen[i].group, chosen[i].index)).collect();
+        order
+            .into_iter()
+            .map(|i| {
+                let r = chosen[i];
+                Source {
+                    group: r.group as i32,
+                    index: r.index as i32,
+                    addon: r.addon.clone().into(),
+                    name: r.name.replace('\n', " ").into(),
+                    description: r.description.clone().into(),
+                    badges: if not_ready(i) {
+                        format!("{}  ·  Não está pronto no serviço", badges(&r.info)).into()
+                    } else if too_big(i) {
+                        format!("{}  ·  Não cabe no disco", badges(&r.info)).into()
+                    } else {
+                        badges(&r.info).into()
+                    },
+                    best: Some(i) == best && infos.len() > 1,
+                    torrent: r.info.torrent,
+                    debrid: r.info.debrid == Some(Debrid::Cached),
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    app.set_sources(model(list));
+}
+
+pub fn sort_sources(index: i32) {
+    s(|s| {
+        s.sort = index.clamp(0, SORTS.len() as i32 - 1) as usize;
+        s.shown.clear();
+    });
+    show_sources();
+}
+
+pub fn filter_addon(index: i32) {
+    s(|s| {
+        s.addon_filter = index.max(0) as usize;
+        s.shown.clear();
+    });
+    show_sources();
+}
+
+/// Title and episode label of what the details page has open (for the player).
+pub fn detail_labels(video: Option<&str>) -> (String, String) {
+    s(|s| {
+        let episode = video.and_then(|id| s.detail.videos.iter().find(|v| text(v, "id") == id)).map(|v| {
+            format!("T{}E{} · {}", text(v, "season"), text(v, "episode"), text(v, "title"))
+        });
+        (s.detail.title.clone(), episode.unwrap_or_default())
+    })
+}
+
+fn source_key(name: &str, description: &str) -> String {
+    format!("{}\n{}", unescape(name), unescape(description))
+}
+
+/// The source playing sent a short notice instead of the video ("not cached
+/// yet"): it goes after the others, marked, for the rest of the session.
+pub fn mark_not_ready(name: &str, description: &str) {
+    s(|s| {
+        s.not_ready.insert(source_key(name, description));
+        s.shown.clear();
+    });
+    show_sources();
+}
+
+pub fn detail_runtime_ms() -> Option<u64> {
+    s(|s| s.detail.runtime_ms)
+}
+
+// ---- Addons ----
+
+pub fn refresh_addons() {
+    let Some(app) = app() else { return };
+    let installed = backend::view("installed_addons");
+    let list: Vec<Addon> = installed["addons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|a| Addon {
+            name: text(a, "name").into(),
+            description: text(a, "description").replace('\n', " ").into(),
+            url: text(a, "transportUrl").into(),
+            version: "".into(),
+            installed: true,
+            removable: !a["protected"].as_bool().unwrap_or(false),
+        })
+        .collect();
+    app.set_addons(model(list));
+    let remote = backend::remote_addons_view();
+    if remote.is_object() {
+        app.set_addon_types(model(choices(&remote["types"])));
+        let community: Vec<Addon> = remote["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|a| Addon {
+                name: text(a, "name").into(),
+                description: text(a, "description").replace('\n', " ").into(),
+                url: text(a, "url").into(),
+                version: text(a, "version").into(),
+                installed: a["installed"].as_bool().unwrap_or(false),
+                removable: false,
+            })
+            .collect();
+        app.set_community_addons(model(community));
+    }
+}
+
+pub fn install_addon(url: &str) {
+    let url = url.trim().to_owned();
+    if url.is_empty() {
+        return;
+    }
+    toast("Instalando addon…");
+    crate::runtime().spawn(async move {
+        let result = backend::install_addon(&url).await;
+        let _ = slint::invoke_from_event_loop(move || match result {
+            Ok(name) => toast(&format!("{name} instalado.")),
+            Err(e) => toast(&format!("Não foi possível instalar: {e}")),
+        });
+    });
+}
+
+// ---- Account ----
+
+pub fn refresh_account() {
+    let Some(app) = app() else { return };
+    let ctx = backend::view("ctx");
+    let email = ctx["user"]["email"].as_str().unwrap_or("").to_owned();
+    app.set_logged_in(!email.is_empty());
+    app.set_account(email.into());
+}
+
+pub fn login_link() {
+    backend::load_link();
+}
+
+fn refresh_link() {
+    let Some(app) = app() else { return };
+    let view = backend::view("auth_link");
+    let code = text(&view, "code");
+    app.set_link_code(code.clone().into());
+    app.set_link_url(text(&view, "link").into());
+    let qr = text(&view, "qrcode");
+    if !qr.is_empty() {
+        s(|s| s.qr_url = qr.clone());
+        app.set_link_qr(image(&qr, 400));
+    }
+    s(|s| s.link_code = code);
+    if let Some(key) = view["authKey"].as_str() {
+        if !key.is_empty() && !app.get_logged_in() {
+            backend::login_with_token(key);
+            s(|s| s.link_code.clear());
+            app.set_link_code("".into());
+        }
+    }
+}
+
+/// Every few seconds while a login code is shown: did the phone confirm it?
+pub fn poll_link() {
+    let waiting = s(|s| !s.link_code.is_empty());
+    if waiting && app().map(|a| !a.get_logged_in()).unwrap_or(false) {
+        backend::read_link();
+    }
+}
