@@ -77,6 +77,9 @@ struct Screens {
     /// Sources that sent a debrid service's "not ready yet" clip this session.
     not_ready: std::collections::HashSet<String>,
     board_seen: bool,
+    // The home as it was last time, shown until the addons answer again.
+    board_cache: Option<std::collections::HashMap<String, Value>>,
+    board_saved: bool,
 }
 
 thread_local! {
@@ -112,6 +115,19 @@ fn model<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
     ModelRc::new(VecModel::from(items))
 }
 
+thread_local! {
+    // Images asked for now load in this order (lower first): the title
+    // page's, then posters (in the order they come into view).
+    static PRIORITY: std::cell::Cell<u32> = const { std::cell::Cell::new(5) };
+}
+
+fn with_priority<T>(priority: u32, f: impl FnOnce() -> T) -> T {
+    let before = PRIORITY.with(|p| p.replace(priority));
+    let result = f();
+    PRIORITY.with(|p| p.set(before));
+    result
+}
+
 fn image(url: &str, height: u32) -> Image {
     if url.is_empty() {
         return Image::default();
@@ -119,7 +135,7 @@ fn image(url: &str, height: u32) -> Image {
     if let Some(found) = s(|s| s.images.get(url).cloned()) {
         return found;
     }
-    images::want(url, height);
+    images::want(url, height, PRIORITY.with(|p| p.get()));
     Image::default()
 }
 
@@ -312,12 +328,13 @@ pub fn images_arrived() {
     if ready.is_empty() {
         return;
     }
-    crate::settings::stage(&format!("{} posters arrived", ready.len()));
     let Some(app) = app() else { return };
     let urls: Vec<String> = ready.iter().map(|(u, _)| u.clone()).collect();
     s(|s| {
         if s.images.len() > 900 {
             s.images.clear();
+            // So that what is shown again is fetched again (from the disk cache).
+            images::forget();
         }
         for (url, buffer) in ready {
             s.images.insert(url, Image::from_rgba8(buffer));
@@ -371,7 +388,8 @@ fn item(v: &Value, subtitle: &str) -> Item {
         id: text(v, "id").into(),
         kind: text(v, "type").into(),
         name: text(v, "name").into(),
-        poster: image(&poster, 222),
+        // Asked for by the poster itself when it is made (see Posters in app.slint).
+        poster: s(|s| s.images.get(&poster).cloned()).unwrap_or_default(),
         poster_url: poster.into(),
         progress: (v.get("progress").and_then(Value::as_f64).unwrap_or(0.0) / 100.0) as f32,
         video_id: text(v, "videoId").into(),
@@ -418,10 +436,106 @@ fn sync_rows(current: ModelRc<Row>, new: Vec<Row>, set: impl FnOnce(ModelRc<Row>
     }
 }
 
+fn board_cache_path() -> std::path::PathBuf {
+    settings::data_dir().join("board-cache.json")
+}
+
+/// Catalog title → its items, from the last start.
+fn board_cache() -> std::collections::HashMap<String, Value> {
+    s(|s| {
+        s.board_cache
+            .get_or_insert_with(|| {
+                let saved: Value = std::fs::read(board_cache_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+                saved["catalogs"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|c| (text(c, "title"), c["items"].clone()))
+                    .collect()
+            })
+            .clone()
+    })
+}
+
+/// Rows still waiting for their addon show last start's items meanwhile.
+fn with_cached_items(mut view: Value) -> Value {
+    let cache = board_cache();
+    if cache.is_empty() {
+        return view;
+    }
+    for catalog in view["catalogs"].as_array_mut().into_iter().flatten() {
+        let state = text(catalog, "state");
+        let empty = catalog["items"].as_array().is_none_or(Vec::is_empty);
+        if (state == "loading" || state == "idle") && empty {
+            if let Some(items) = cache.get(&text(catalog, "title")) {
+                catalog["items"] = items.clone();
+                catalog["state"] = "cached".into();
+            }
+        }
+    }
+    view
+}
+
+/// Once every row answered, they are kept for the next start (only what a poster needs).
+fn save_board(view: &Value) {
+    let catalogs = view["catalogs"].as_array().cloned().unwrap_or_default();
+    if catalogs.is_empty() || catalogs.iter().any(|c| matches!(text(c, "state").as_str(), "loading" | "idle")) {
+        return;
+    }
+    if s(|s| std::mem::replace(&mut s.board_saved, true)) {
+        return;
+    }
+    let keep = |item: &Value| {
+        let mut small = serde_json::Map::new();
+        for key in ["id", "type", "name", "poster"] {
+            if let Some(v) = item.get(key) {
+                small.insert(key.into(), v.clone());
+            }
+        }
+        Value::Object(small)
+    };
+    let saved: Vec<Value> = catalogs
+        .iter()
+        .filter(|c| c["items"].as_array().is_some_and(|i| !i.is_empty()))
+        .map(|c| serde_json::json!({"title": text(c, "title"), "items": c["items"].as_array().into_iter().flatten().take(30).map(keep).collect::<Vec<_>>()}))
+        .collect();
+    let body = serde_json::to_vec(&serde_json::json!({ "catalogs": saved })).unwrap_or_default();
+    std::thread::spawn(move || {
+        let path = board_cache_path();
+        let partial = path.with_extension("part");
+        if std::fs::write(&partial, body).is_ok() {
+            let _ = std::fs::rename(&partial, &path);
+        }
+    });
+}
+
+/// Last start's home, before the core has a board to show.
+pub fn show_cached_board() {
+    let Some(app) = app() else { return };
+    let cache = board_cache();
+    if cache.is_empty() || app.get_board().row_count() > 0 {
+        return;
+    }
+    let saved: Value = std::fs::read(board_cache_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
+    let catalogs: Vec<Value> = saved["catalogs"].as_array().into_iter().flatten().map(|c| serde_json::json!({"title": c["title"], "state": "cached", "items": c["items"]})).collect();
+    let new = rows(&serde_json::json!({ "catalogs": catalogs }));
+    if !new.is_empty() {
+        app.set_splash(false);
+        app.set_board(model(new));
+        settings::stage("home from cache");
+    }
+}
+
 fn refresh_board() {
     let Some(app) = app() else { return };
     let view = backend::view("board");
+    save_board(&view);
+    let view = with_cached_items(view);
     let new = rows(&view);
+    if settings::timing() {
+        let ready: Vec<String> = new.iter().take(4).map(|r| format!("{}={}{}", r.title, r.items.row_count(), if r.loading { "…" } else { "" })).collect();
+        settings::stage(&format!("board: {}", ready.join(", ")));
+    }
     let count = new.len();
     if count > 0 && !s(|s| std::mem::replace(&mut s.board_seen, true)) {
         app.set_splash(false);
@@ -561,6 +675,7 @@ pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
     app.set_streams_visible(video.is_some());
     app.set_detail_series(kind != "movie");
     app.set_detail_loading(true);
+    settings::stage("details: opened");
     backend::load_meta(kind, id, video.as_deref());
     navigate(DETAILS);
 }
@@ -677,9 +792,11 @@ fn refresh_details() {
         }
         app.set_detail_people(people.join("\n").into());
         let images = [text(meta, "background"), text(meta, "logo"), text(meta, "poster")];
-        app.set_detail_background(image(&images[0], 720));
-        app.set_detail_logo(image(&images[1], 200));
-        app.set_detail_poster(image(&images[2], 400));
+        with_priority(0, || {
+            app.set_detail_background(image(&images[0], 720));
+            app.set_detail_logo(image(&images[1], 200));
+            app.set_detail_poster(image(&images[2], 400));
+        });
         let videos: Vec<Value> = meta["videos"].as_array().cloned().unwrap_or_default();
         let kind = text(meta, "type");
         let series = kind != "movie" && videos.len() > 1;
@@ -709,6 +826,10 @@ fn refresh_details() {
         app.set_streams_title(streams_title.into());
         app.set_streams_visible(selected.is_some());
         app.set_detail_in_library(view["inLibrary"].as_bool().unwrap_or(false));
+    }
+    if settings::timing() {
+        let groups: Vec<String> = view["streamGroups"].as_array().into_iter().flatten().map(|g| format!("{}:{}", text(g, "addon"), if text(g, "state") == "loading" { "…".to_owned() } else { g["streams"].as_array().map_or(0, |a| a.len()).to_string() })).collect();
+        settings::stage(&format!("details: meta {} | {}", text(&view, "metaState"), groups.join(" ")));
     }
     app.set_detail_loading(text(&view, "metaState") == "loading");
     if text(&view, "metaState") == "error" {

@@ -16,6 +16,13 @@ export global Theme {
 }
 
 // Icons drawn as paths (24×24): system fonts lack many symbols.
+// A poster's picture is asked for when the poster is made, and posters
+// are made only near the visible part of a row or grid: what is on screen
+// loads first, and a home of twenty rows does not lay out a thousand.
+export global Posters {
+    callback want(string);
+}
+
 export global Icons {
     out property <string> home: "M3 11 L12 3 L21 11 L21 21 L14 21 L14 14 L10 14 L10 21 L3 21 Z";
     out property <string> discover: "M12 2 A10 10 0 1 0 12 22 A10 10 0 1 0 12 2 Z M15.5 8.5 L13.5 13.5 L8.5 15.5 L10.5 10.5 Z";
@@ -223,6 +230,8 @@ component Poster inherits Clickable {
     width: 150px;
     height: 262px;
     background: transparent;
+    init => { Posters.want(root.item.poster-url); }
+    changed item => { Posters.want(root.item.poster-url); }
     Rectangle {
         y: root.hovered ? -4px : 0;
         animate y { duration: 120ms; }
@@ -274,6 +283,8 @@ component Poster inherits Clickable {
 
 component PosterRow inherits Rectangle {
     in property <Row> shelf;
+    // False while the row is far from the visible part of the page.
+    in property <bool> near: true;
     callback open(Item);
     height: 312px;
     property <length> step: 166px;
@@ -286,11 +297,15 @@ component PosterRow inherits Rectangle {
         width: parent.width - 64px;
         height: 270px;
         content-width: root.shelf.items.length * root.step;
-        for item[i] in root.shelf.items: Poster {
+        for item[i] in root.shelf.items: Rectangle {
             x: i * root.step;
             y: 6px;
-            item: item;
-            clicked => { root.open(item); }
+            width: 150px;
+            height: 262px;
+            if root.near && (i + 3) * root.step > -flick.content-x && (i - 3) * root.step < -flick.content-x + flick.width: Poster {
+                item: item;
+                clicked => { root.open(item); }
+            }
         }
     }
     if flick.content-x < 0: IconButton {
@@ -320,11 +335,15 @@ component PosterGrid inherits Rectangle {
     property <int> columns: max(1, floor((root.width - 64px) / 166px));
     flick := Flickable {
         content-height: root.top + ceil(root.items.length / root.columns) * 280px + root.bottom;
-        for item[i] in root.items: Poster {
+        for item[i] in root.items: Rectangle {
             x: 32px + mod(i, root.columns) * 166px;
             y: root.top + floor(i / root.columns) * 280px;
-            item: item;
-            clicked => { root.open(item); }
+            width: 150px;
+            height: 262px;
+            if self.y + 280px * 3 > -flick.content-y && self.y - 280px * 2 < -flick.content-y + flick.height: Poster {
+                item: item;
+                clicked => { root.open(item); }
+            }
         }
         changed content-y => {
             if (-self.content-y + self.height > self.content-height - 600px) { root.reached-end(); }
@@ -606,7 +625,7 @@ export component App inherits Window {
             }
 
             // Home
-            if root.page == 0: ScrollView {
+            if root.page == 0: home := ScrollView {
                 y: 64px;
                 height: parent.height - 64px;
                 VerticalLayout {
@@ -617,6 +636,7 @@ export component App inherits Window {
                 }
                 for row in root.board: PosterRow {
                     shelf: row;
+                    near: self.y + self.height * 2 > -home.content-y && self.y - self.height < -home.content-y + home.visible-height;
                     open(item) => { root.open-item(item); }
                 }
                 }

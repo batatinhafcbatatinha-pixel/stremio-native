@@ -139,6 +139,21 @@ pub fn log(message: impl std::fmt::Display) {
 static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// With STREMIO_TIMING set, logs how long after start each step was reached.
+/// Rebuildable files (images, compiled shaders): in Local, not in the roaming profile.
+pub fn cache_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(data_dir).join("stremio-native")
+}
+
+pub fn timing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("STREMIO_TIMING").is_some())
+}
+
+/// Milliseconds since start (as `stage` counts them).
+pub fn elapsed_ms() -> u128 {
+    STARTED.get_or_init(std::time::Instant::now).elapsed().as_millis()
+}
+
 pub fn stage(name: &str) {
     let first = STARTED.get().is_none();
     let start = *STARTED.get_or_init(std::time::Instant::now);

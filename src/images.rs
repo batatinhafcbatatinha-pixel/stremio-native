@@ -13,19 +13,73 @@ static READY: LazyLock<Mutex<Ready>> = LazyLock::new(|| Mutex::new(Vec::new()));
 static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder().timeout(std::time::Duration::from_secs(20)).build().unwrap()
 });
-static LIMIT: LazyLock<tokio::sync::Semaphore> = LazyLock::new(|| tokio::sync::Semaphore::new(8));
+static NOTIFIED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Waiting requests, the lowest priority first (then the oldest).
+static QUEUE: LazyLock<Mutex<std::collections::BinaryHeap<std::cmp::Reverse<(u32, u64, String, u32)>>>> =
+    LazyLock::new(|| Mutex::new(std::collections::BinaryHeap::new()));
+static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WORKERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+const MAX_WORKERS: usize = 8;
 
 /// Asks for `url` at most `max_height` px tall; `take_ready` gives it later.
-pub fn want(url: &str, max_height: u32) {
+/// Lower `priority` comes first: what is on screen before rows further down.
+pub fn want(url: &str, max_height: u32, priority: u32) {
+    use std::sync::atomic::Ordering;
     if url.is_empty() || !REQUESTED.lock().unwrap().insert(url.to_owned()) {
         return;
     }
-    let url = url.to_owned();
-    crate::runtime().spawn(async move {
-        let _permit = LIMIT.acquire().await;
-        let Some(buffer) = fetch(&url, max_height).await else { return };
+    let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    QUEUE.lock().unwrap().push(std::cmp::Reverse((priority, sequence, url.to_owned(), max_height)));
+    // Enough workers for the queue, at most MAX_WORKERS.
+    let mut running = WORKERS.load(Ordering::Acquire);
+    while running < MAX_WORKERS {
+        match WORKERS.compare_exchange(running, running + 1, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => {
+                crate::runtime().spawn(work());
+                break;
+            }
+            Err(now) => running = now,
+        }
+    }
+}
+
+/// Everything may be asked for again (the interface dropped its images).
+pub fn forget() {
+    REQUESTED.lock().unwrap().clear();
+}
+
+/// A poster that came into view.
+pub fn want_poster(url: &str) {
+    want(url, 222, 2);
+}
+
+async fn work() {
+    use std::sync::atomic::Ordering;
+    loop {
+        let next = QUEUE.lock().unwrap().pop();
+        let Some(std::cmp::Reverse((_, _, url, max_height))) = next else {
+            WORKERS.fetch_sub(1, Ordering::AcqRel);
+            // A request that came in between the empty queue and now.
+            if !QUEUE.lock().unwrap().is_empty() && WORKERS.fetch_add(1, Ordering::AcqRel) < MAX_WORKERS {
+                continue;
+            }
+            return;
+        };
+        let started = std::time::Instant::now();
+        let Some(buffer) = fetch(&url, max_height).await else { continue };
+        if crate::settings::timing() {
+            crate::settings::log(format!("[timing] image at {} ms: took {} ms", crate::settings::elapsed_ms(), started.elapsed().as_millis()));
+        }
         READY.lock().unwrap().push((url, buffer));
-    });
+        // Shown on the next turn of the interface, not on the next chore tick.
+        if !NOTIFIED.swap(true, Ordering::AcqRel) {
+            let _ = slint::invoke_from_event_loop(|| {
+                NOTIFIED.store(false, Ordering::Release);
+                crate::screens::images_arrived();
+            });
+        }
+    }
 }
 
 async fn fetch(url: &str, max_height: u32) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
@@ -60,11 +114,7 @@ async fn fetch(url: &str, max_height: u32) -> Option<SharedPixelBuffer<Rgba8Pixe
 const CACHE_LIMIT: u64 = 150 << 20;
 
 fn cache_dir() -> std::path::PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(crate::settings::data_dir)
-        .join("stremio-native")
-        .join("images")
+    crate::settings::cache_dir().join("images")
 }
 
 fn cache_file(url: &str) -> std::path::PathBuf {

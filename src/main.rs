@@ -83,6 +83,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     integrations::register_links();
     settings::stage("links registered");
 
+    // The interface's compiled GL programs, kept between starts (see vendor/femtovg).
+    std::env::set_var("FEMTOVG_PROGRAM_CACHE", settings::cache_dir().join("gl-programs"));
     // OpenGL, so mpv can draw into the same context as the interface.
     slint::BackendSelector::new().require_opengl().select()?;
     settings::stage("backend selected");
@@ -156,6 +158,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         Err(e) => settings::log(format!("video: {e}")),
                     }
                     video.gl = Some(gl);
+                    settings::stage("mpv renderer ready");
                 }
             }
             slint::RenderingState::BeforeRendering => {
@@ -256,6 +259,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             settings::log(&e);
         }
     });
+    screens::show_cached_board();
     backend::load_board();
     screens::refresh_account();
     // What the core loaded from disk raises no change event: read it now,
@@ -375,6 +379,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    settings::stage("showing window");
+    app.show()?;
     settings::stage("event loop");
     app.run()?;
     player::shutdown();
@@ -428,6 +434,7 @@ fn wire(app: &App) {
     app.on_toggle_library(backend::toggle_library);
     app.on_select_season(screens::select_season);
     app.on_select_episode(|e| screens::select_episode(&e));
+    app.global::<Posters>().on_want(|url| images::want_poster(&url));
     app.on_toggle_watched(|e| backend::mark_video_watched(&e.id, !e.watched));
     app.on_sort_sources(screens::sort_sources);
     app.on_filter_addon(screens::filter_addon);

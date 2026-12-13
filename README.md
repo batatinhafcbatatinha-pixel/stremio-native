@@ -54,3 +54,23 @@ Not carried over:
 Errors (torrent engine, core) go to `%APPDATA%\stremio-native\stremio-native.log`;
 `STREMIO_MPV_LOG=<file>` also writes mpv's log, `STREMIO_TORRENT_LOG=<file>`
 librqbit's.
+`STREMIO_TIMING=1` logs when each startup step was reached, each image's
+load time and each addon's answer on a title page.
+
+## Start-up
+
+What makes the first screen come in about a second:
+
+- **Compiled GL programs are kept** in `%LOCALAPPDATA%\stremio-native\gl-programs`
+  (`vendor/femtovg`, patched: its 38 shader programs are built when first
+  drawn with, and their binaries reused at the next start; Intel's GL
+  driver spent a second compiling them at every start). mpv keeps its own
+  in `mpv-shaders` (`gpu-shader-cache-dir`).
+- **The home of the last start is shown at once** (`board-cache.json` in the
+  data folder) while the addons answer; each row takes the fresh items when
+  its addon does.
+- **Posters are made only near the visible part** of a row or grid, and ask
+  for their picture when made: what is on screen loads first, and a home of
+  twenty rows lays out a few dozen posters instead of a thousand.
+- **Pictures stay on disk** in `%LOCALAPPDATA%\stremio-native\images` (up to 150 MB).
+- Registering the `stremio:`/`magnet:` links runs off the way of the window.

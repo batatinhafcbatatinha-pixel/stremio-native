@@ -126,6 +126,9 @@ pub fn create() -> Result<Rc<Mpv>, String> {
     let config = settings::get();
     let dir = settings::data_dir();
     let log = std::env::var("STREMIO_MPV_LOG").unwrap_or_default();
+    // Compiled video shaders kept between plays (the first video compiled them for nothing otherwise).
+    let shader_cache = settings::cache_dir().join("mpv-shaders");
+    let _ = std::fs::create_dir_all(&shader_cache);
     let mpv = Mpv::new(&[
         ("config", "yes"),
         ("config-dir", &dir.to_string_lossy()),
@@ -147,6 +150,8 @@ pub fn create() -> Result<Rc<Mpv>, String> {
         ("ytdl", "no"),
         ("log-file", &log),
         ("glsl-shaders", &anime4k_shaders(&config.anime4k)),
+        ("gpu-shader-cache", "yes"),
+        ("gpu-shader-cache-dir", &shader_cache.to_string_lossy()),
     ])?;
     let mpv = Rc::new(mpv);
     MPV.with(|m| *m.borrow_mut() = Some(mpv.clone()));
