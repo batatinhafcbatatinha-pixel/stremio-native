@@ -1,0 +1,97 @@
+// Stremio Fork desktop: the player screen. The video is drawn by mpv under
+// this interface (same window, same GPU context); the window is transparent
+// where the video shows.
+import { Slider } from "std-widgets.slint";
+
+component IconButton inherits Rectangle {
+    in property <string> text;
+    callback clicked;
+    width: 48px;
+    height: 48px;
+    border-radius: 24px;
+    background: touch.has-hover ? #ffffff26 : transparent;
+    touch := TouchArea { clicked => { root.clicked(); } }
+    Text { text: root.text; color: white; font-size: 22px; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+export component App inherits Window {
+    title: "Stremio";
+    preferred-width: 1280px;
+    preferred-height: 720px;
+    background: transparent;
+
+    in property <string> media-title;
+    in property <bool> paused;
+    in property <float> position;   // seconds
+    in property <float> duration;   // seconds
+    in property <bool> loading: true;
+    callback toggle-pause;
+    callback seek(float);
+    callback skip(float);
+    pure callback clock(float) -> string;
+
+    property <bool> controls-visible: hover.has-hover || root.paused;
+
+    hover := TouchArea {
+        double-clicked => { root.toggle-pause(); }
+    }
+
+    if root.loading: Text {
+        text: "Carregando…";
+        color: #ffffffcc;
+        font-size: 18px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    // Top bar: title.
+    Rectangle {
+        y: 0;
+        height: 72px;
+        opacity: root.controls-visible ? 1 : 0;
+        animate opacity { duration: 200ms; }
+        background: @linear-gradient(180deg, #000000b0 0%, transparent 100%);
+        Text {
+            x: 24px;
+            text: root.media-title;
+            color: white;
+            font-size: 18px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    // Bottom bar: seek bar and buttons.
+    Rectangle {
+        y: parent.height - self.height;
+        height: 120px;
+        opacity: root.controls-visible ? 1 : 0;
+        animate opacity { duration: 200ms; }
+        background: @linear-gradient(0deg, #000000c0 0%, transparent 100%);
+        VerticalLayout {
+            padding-left: 24px;
+            padding-right: 24px;
+            padding-bottom: 12px;
+            alignment: end;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: root.clock(root.position); color: white; vertical-alignment: center; }
+                Slider {
+                    minimum: 0;
+                    maximum: max(root.duration, 1);
+                    value: root.position;
+                    released(v) => { root.seek(v); }
+                }
+                Text { text: root.clock(root.duration); color: white; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 16px;
+                IconButton { text: "⟲"; clicked => { root.skip(-10); } }
+                IconButton { text: root.paused ? "▶" : "⏸"; clicked => { root.toggle-pause(); } }
+                IconButton { text: "⟳"; clicked => { root.skip(10); } }
+            }
+        }
+    }
+}

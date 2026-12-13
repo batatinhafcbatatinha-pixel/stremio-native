@@ -1,0 +1,19 @@
+[package]
+name = "stremio-native"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-2.0-only"
+description = "Stremio Fork desktop app: native Rust UI (Slint), stremio-core, libmpv. No browser engine."
+
+[dependencies]
+slint = { version = "1.17", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-femtovg", "accessibility"] }
+libloading = "0.8"
+
+[build-dependencies]
+slint-build = "1.17"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true
