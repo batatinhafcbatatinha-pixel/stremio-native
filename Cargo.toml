@@ -25,8 +25,14 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Torrents without Node: librqbit streams the file to mpv over HTTP range requests
 # (default-tls: Windows SChannel and CNG, no C toolchain needed).
 librqbit = { version = "8", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
-tray-icon = "0.21"
 discord-rich-presence = "0.2"
+
+# The tray needs GTK's main loop on Linux, which this app does not run (src/tray.rs).
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = "0.21"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 slint-build = "1.17"

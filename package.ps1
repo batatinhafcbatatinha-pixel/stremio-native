@@ -6,13 +6,19 @@ $root = $PSScriptRoot
 $env:RUSTUP_TOOLCHAIN = "stable"
 Push-Location $root
 try {
-    cargo build --release -j 2
+    if ($env:JOBS) { cargo build --release -j $env:JOBS } else { cargo build --release -j 2 }
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
     $out = Join-Path $root "dist\stremio-native"
     New-Item -ItemType Directory -Force $out | Out-Null
     Copy-Item "target\release\stremio-native.exe" $out -Force
-    $mpv = @("target\release\libmpv-2.dll", "..\stremio-shell-ng\libmpv-2.dll") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    if (-not $mpv) { throw "libmpv-2.dll not found (put it next to the program)" }
+    # libmpv 0.41.0, kept in this repository's "deps" release.
+    $mpv = "target\release\libmpv-2.dll"
+    if (-not (Test-Path $mpv)) {
+        $zip = "target\libmpv-2_x64.zip"
+        Invoke-WebRequest "https://github.com/batatinhafcbatatinha-pixel/stremio-native/releases/download/deps/libmpv-2_x64.zip" -OutFile $zip
+        if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne "1113074D9294D989C784CBA5B1ED055644FAB07C19B299C9D2FEBEDD510E8EF5") { throw "libmpv-2_x64.zip: unexpected SHA-256" }
+        Expand-Archive $zip -DestinationPath "target\release" -Force
+    }
     Copy-Item $mpv $out -Force
     New-Item -ItemType Directory -Force (Join-Path $out "shaders") | Out-Null
     Copy-Item "shaders\anime4k" (Join-Path $out "shaders") -Recurse -Force

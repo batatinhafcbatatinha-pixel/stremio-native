@@ -46,6 +46,7 @@ pub fn data_dir() -> PathBuf {
     DIR.get_or_init(|| {
         let base = std::env::var_os("APPDATA")
             .map(PathBuf::from)
+            .or_else(|| cfg!(target_os = "macos").then(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"))).flatten())
             .or_else(|| std::env::var_os("XDG_DATA_HOME").map(PathBuf::from))
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .unwrap_or_else(|| PathBuf::from("."));
@@ -141,7 +142,15 @@ static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::n
 /// With STREMIO_TIMING set, logs how long after start each step was reached.
 /// Rebuildable files (images, compiled shaders): in Local, not in the roaming profile.
 pub fn cache_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(data_dir).join("stremio-native")
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| cfg!(target_os = "macos").then(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Caches"))).flatten())
+        .or_else(|| std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")));
+    match base {
+        Some(base) => base.join("stremio-native"),
+        None => data_dir().join("cache"),
+    }
 }
 
 pub fn timing() -> bool {

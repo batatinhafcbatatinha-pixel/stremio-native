@@ -14,6 +14,7 @@ mod settings;
 mod streams;
 mod subtitles;
 mod torrent;
+mod tray;
 
 use glow::HasContext;
 use slint::ComponentHandle;
@@ -277,37 +278,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let _ = tx.send(format!("open {arg}"));
     }
 
-    // Tray icon: show the window, keep it on top, quit.
-    let tray = Rc::new(RefCell::new(None::<tray_icon::TrayIcon>));
-    let tray_items = Rc::new(RefCell::new(None::<(tray_icon::menu::MenuId, tray_icon::menu::MenuId, tray_icon::menu::CheckMenuItem)>));
+    // Tray icon: show the window, keep it on top, quit (none on Linux).
+    let tray = Rc::new(RefCell::new(None::<tray::Tray>));
     {
-        let (tray, tray_items) = (tray.clone(), tray_items.clone());
-        slint::Timer::single_shot(Duration::from_millis(300), move || {
-            use tray_icon::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-            let menu = Menu::new();
-            let show = MenuItem::new("Mostrar o Stremio", true, None);
-            let top = CheckMenuItem::new("Sempre por cima", true, false, None);
-            let quit = MenuItem::new("Sair", true, None);
-            let _ = menu.append_items(&[&show, &top, &PredefinedMenuItem::separator(), &quit]);
-            let icon = image::load_from_memory(include_bytes!("../images/icon.png")).ok().map(|i| i.resize(32, 32, image::imageops::FilterType::Triangle).to_rgba8());
-            let icon = icon.and_then(|i| tray_icon::Icon::from_rgba(i.to_vec(), i.width(), i.height()).ok());
-            let mut builder = tray_icon::TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("Stremio");
-            if let Some(icon) = icon {
-                builder = builder.with_icon(icon);
-            }
-            match builder.build() {
-                Ok(icon) => *tray.borrow_mut() = Some(icon),
-                Err(e) => settings::log(format!("tray: {e}")),
-            }
-            *tray_items.borrow_mut() = Some((show.id().clone(), quit.id().clone(), top));
-        });
+        let tray = tray.clone();
+        slint::Timer::single_shot(Duration::from_millis(300), move || *tray.borrow_mut() = tray::Tray::new());
     }
 
     // Small chores, a few times a second.
     let chores = slint::Timer::default();
     {
         let weak = app.as_weak();
-        let tray_items = tray_items.clone();
+        let tray = tray.clone();
         chores.start(slint::TimerMode::Repeated, Duration::from_millis(150), move || {
             let Some(app) = weak.upgrade() else { return };
             screens::images_arrived();
@@ -322,24 +304,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
             }
-            while let Ok(event) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                if let Some((show, quit, top)) = tray_items.borrow().as_ref() {
-                    if event.id == *show {
-                        show_window(&app);
-                    } else if event.id == *quit {
+            let actions = tray.borrow().as_ref().map(tray::Tray::actions).unwrap_or_default();
+            for action in actions {
+                match action {
+                    tray::Action::Show => show_window(&app),
+                    tray::Action::Quit => {
                         save_geometry(&app);
                         player::shutdown();
                         let _ = slint::quit_event_loop();
-                    } else if event.id == *top.id() {
+                    }
+                    tray::Action::OnTop(on) => {
                         use slint::winit_030::{winit, WinitWindowAccessor};
-                        let on = top.is_checked();
                         app.window().with_winit_window(|w: &winit::window::Window| {
                             w.set_window_level(if on { winit::window::WindowLevel::AlwaysOnTop } else { winit::window::WindowLevel::Normal })
                         });
                     }
                 }
             }
-            while tray_icon::TrayIconEvent::receiver().try_recv().is_ok() {}
         });
     }
     let ticks = slint::Timer::default();

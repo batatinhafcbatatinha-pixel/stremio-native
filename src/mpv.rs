@@ -88,13 +88,48 @@ struct Api {
     render_free: RenderFree,
 }
 
+/// libmpv: next to the program (the Windows zip, the Linux package), in the
+/// macOS app's Frameworks, then the system's (Linux packages, Homebrew).
+fn library() -> Result<Library, libloading::Error> {
+    let here = std::env::current_exe().ok().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+    let mut candidates: Vec<std::ffi::OsString> = Vec::new();
+    let names: &[&str] = if cfg!(windows) {
+        &["libmpv-2.dll", "mpv-2.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["libmpv.2.dylib", "libmpv.dylib"]
+    } else {
+        &["libmpv.so.2", "libmpv.so.1", "libmpv.so"]
+    };
+    for name in names {
+        if let Some(here) = &here {
+            candidates.push(here.join(name).into());
+            candidates.push(here.join("lib").join(name).into());
+            candidates.push(here.join("../Frameworks").join(name).into());
+        }
+        if cfg!(target_os = "macos") {
+            candidates.push(format!("/opt/homebrew/lib/{name}").into());
+            candidates.push(format!("/usr/local/lib/{name}").into());
+        }
+        candidates.push((*name).into());
+    }
+    let mut last = None;
+    for candidate in candidates {
+        let path = std::path::Path::new(&candidate);
+        if path.is_absolute() && !path.exists() {
+            continue;
+        }
+        match unsafe { Library::new(&candidate) } {
+            Ok(lib) => return Ok(lib),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or(libloading::Error::DlOpenUnknown))
+}
+
 impl Api {
     fn load() -> Result<Api, String> {
         unsafe {
-            let lib = Library::new("libmpv-2.dll")
-                .or_else(|_| Library::new("libmpv.so.2"))
-                .or_else(|_| Library::new("libmpv.2.dylib"))
-                .map_err(|e| format!("libmpv: {e}"))?;
+            let lib = library().map_err(|e| format!("libmpv: {e}"))?;
             macro_rules! sym {
                 ($name:literal) => {
                     *lib.get(concat!($name, "\0").as_bytes()).map_err(|e| format!("{}: {e}", $name))?

@@ -92,7 +92,40 @@ fn register_links_now() {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: a .desktop entry handling stremio: (and magnet: when nothing else
+/// does), made the default through xdg-mime. macOS: the app's Info.plist.
+#[cfg(target_os = "linux")]
+pub fn register_links() {
+    std::thread::spawn(|| {
+        let Ok(exe) = std::env::current_exe() else { return };
+        let Some(home) = std::env::var_os("HOME") else { return };
+        let apps = std::env::var_os("XDG_DATA_HOME").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::Path::new(&home).join(".local/share")).join("applications");
+        let query = |scheme: &str| {
+            std::process::Command::new("xdg-mime")
+                .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
+                .unwrap_or_default()
+        };
+        let magnet = matches!(query("magnet").as_str(), "" | "stremio-native.desktop");
+        let mime = if magnet { "x-scheme-handler/stremio;x-scheme-handler/magnet;" } else { "x-scheme-handler/stremio;" };
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Stremio\nComment=Stremio, native\nExec=\"{}\" %u\nIcon=stremio-native\nTerminal=false\nCategories=AudioVideo;Video;Player;\nMimeType={mime}\n",
+            exe.display()
+        );
+        let _ = std::fs::create_dir_all(&apps);
+        if std::fs::read_to_string(apps.join("stremio-native.desktop")).ok().as_deref() != Some(entry.as_str()) {
+            let _ = std::fs::write(apps.join("stremio-native.desktop"), entry);
+        }
+        for scheme in ["stremio"].into_iter().chain(magnet.then_some("magnet")) {
+            if query(scheme) != "stremio-native.desktop" {
+                let _ = std::process::Command::new("xdg-mime").args(["default", "stremio-native.desktop", &format!("x-scheme-handler/{scheme}")]).output();
+            }
+        }
+    });
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn register_links() {}
 
 /// What a link asks for.
@@ -207,6 +240,9 @@ pub fn open_in_vlc(url: &str) -> Result<(), String> {
         if let Some(dir) = std::env::var_os(var) {
             candidates.push(std::path::PathBuf::from(dir).join(r"VideoLAN\VLC\vlc.exe"));
         }
+    }
+    if cfg!(target_os = "macos") {
+        candidates.push("/Applications/VLC.app/Contents/MacOS/VLC".into());
     }
     candidates.push("vlc".into());
     for exe in candidates {
