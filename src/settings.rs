@@ -135,3 +135,39 @@ pub fn log(message: impl std::fmt::Display) {
     }
     eprintln!("{message}");
 }
+
+static STARTED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// With STREMIO_TIMING set, logs how long after start each step was reached.
+pub fn stage(name: &str) {
+    let first = STARTED.get().is_none();
+    let start = *STARTED.get_or_init(std::time::Instant::now);
+    if std::env::var_os("STREMIO_TIMING").is_some() {
+        if first {
+            log(format!("[timing] process start to main: {} ms", since_process_start()));
+        }
+        log(format!("[timing] {name}: {} ms", start.elapsed().as_millis()));
+    }
+}
+
+/// Milliseconds since Windows created this process (loading the program and its DLLs).
+#[cfg(windows)]
+fn since_process_start() -> i64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetCurrentProcess() -> isize;
+        fn GetProcessTimes(process: isize, creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -> i32;
+        fn GetSystemTimeAsFileTime(now: *mut u64);
+    }
+    let (mut creation, mut other, mut now) = (0u64, 0u64, 0u64);
+    unsafe {
+        GetProcessTimes(GetCurrentProcess(), &mut creation, &mut other, &mut other, &mut other);
+        GetSystemTimeAsFileTime(&mut now);
+    }
+    (now as i64 - creation as i64) / 10_000
+}
+
+#[cfg(not(windows))]
+fn since_process_start() -> i64 {
+    0
+}

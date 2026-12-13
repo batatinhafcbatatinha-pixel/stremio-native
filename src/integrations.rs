@@ -18,7 +18,8 @@ pub fn single_instance(args: &[String]) -> Result<TcpListener, ()> {
         Err(_) => {
             // The running instance answers "ok"; a frozen one (or another
             // program on the port) does not, and this one runs instead.
-            let timeout = std::time::Duration::from_millis(1500);
+            // A live instance answers within milliseconds.
+            let timeout = std::time::Duration::from_millis(300);
             let address = std::net::SocketAddr::from(([127, 0, 0, 1], INSTANCE_PORT));
             if let Ok(mut stream) = TcpStream::connect_timeout(&address, timeout) {
                 let _ = writeln!(stream, "show");
@@ -59,10 +60,19 @@ pub fn listen(listener: TcpListener, tx: Sender<String>) {
 /// other program handles it.
 #[cfg(windows)]
 pub fn register_links() {
+    // reg.exe, seven times: off the way of the window.
+    std::thread::spawn(register_links_now);
+}
+
+#[cfg(windows)]
+fn register_links_now() {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
     let Ok(exe) = std::env::current_exe() else { return };
     let command = format!("\"{}\" \"%1\"", exe.display());
     let has_handler = |scheme: &str| {
         std::process::Command::new("reg")
+            .creation_flags(NO_WINDOW)
             .args(["query", &format!(r"HKCR\{scheme}\shell\open\command")])
             .output()
             .map(|o| o.status.success())
@@ -74,7 +84,7 @@ pub fn register_links() {
         }
         let key = format!(r"HKCU\Software\Classes\{scheme}");
         let run = |args: &[&str]| {
-            let _ = std::process::Command::new("reg").args(args).output();
+            let _ = std::process::Command::new("reg").creation_flags(NO_WINDOW).args(args).output();
         };
         run(&["add", &key, "/ve", "/d", &format!("URL:{scheme}"), "/f"]);
         run(&["add", &key, "/v", "URL Protocol", "/d", "", "/f"]);

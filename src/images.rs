@@ -32,7 +32,14 @@ async fn fetch(url: &str, max_height: u32) -> Option<SharedPixelBuffer<Rgba8Pixe
     let bytes: Vec<u8> = match url.strip_prefix("data:") {
         // data:image/png;base64,....
         Some(data) => base64(data.split_once(',')?.1)?,
-        None => CLIENT.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.to_vec(),
+        None => match cached(url) {
+            Some(bytes) => bytes,
+            None => {
+                let bytes = CLIENT.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?.to_vec();
+                keep(url, &bytes);
+                bytes
+            }
+        },
     };
     tokio::task::spawn_blocking(move || {
         let image = image::load_from_memory(&bytes).ok()?;
@@ -46,6 +53,65 @@ async fn fetch(url: &str, max_height: u32) -> Option<SharedPixelBuffer<Rgba8Pixe
     })
     .await
     .ok()?
+}
+
+/// Downloaded images stay on disk, so the next start shows them at once
+/// (the web interface had the browser's cache for this).
+const CACHE_LIMIT: u64 = 150 << 20;
+
+fn cache_dir() -> std::path::PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(crate::settings::data_dir)
+        .join("stremio-native")
+        .join("images")
+}
+
+fn cache_file(url: &str) -> std::path::PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    cache_dir().join(format!("{:016x}", hasher.finish()))
+}
+
+fn cached(url: &str) -> Option<Vec<u8>> {
+    std::fs::read(cache_file(url)).ok()
+}
+
+fn keep(url: &str, bytes: &[u8]) {
+    let path = cache_file(url);
+    let _ = std::fs::create_dir_all(cache_dir());
+    let partial = path.with_extension("part");
+    if std::fs::write(&partial, bytes).is_ok() {
+        let _ = std::fs::rename(&partial, &path);
+    }
+}
+
+/// Past the limit, the oldest images go until two thirds of it are left.
+pub fn trim_cache() {
+    std::thread::spawn(|| {
+        let Ok(entries) = std::fs::read_dir(cache_dir()) else { return };
+        let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let meta = e.metadata().ok()?;
+                Some((meta.modified().ok()?, meta.len(), e.path()))
+            })
+            .collect();
+        let mut total: u64 = files.iter().map(|f| f.1).sum();
+        if total <= CACHE_LIMIT {
+            return;
+        }
+        files.sort();
+        for (_, len, path) in files {
+            if total <= CACHE_LIMIT / 3 * 2 {
+                break;
+            }
+            if std::fs::remove_file(path).is_ok() {
+                total -= len;
+            }
+        }
+    });
 }
 
 /// Images that arrived since the last call.

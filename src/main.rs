@@ -75,14 +75,19 @@ fn save_geometry(app: &App) {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    settings::stage("main");
     let args: Vec<String> = std::env::args().skip(1).collect();
     // One instance: a later one hands its link to this one and quits.
     let Ok(instance) = integrations::single_instance(&args) else { return Ok(()) };
+    settings::stage("single instance");
     integrations::register_links();
+    settings::stage("links registered");
 
     // OpenGL, so mpv can draw into the same context as the interface.
     slint::BackendSelector::new().require_opengl().select()?;
+    settings::stage("backend selected");
     let app = App::new()?;
+    settings::stage("interface created");
     screens::init(&app);
 
     let config = settings::get();
@@ -124,6 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mpv = player::create()?;
+    settings::stage("mpv created");
     let video = Rc::new(RefCell::new(Video { renderer: None, gl: None, mini: None }));
     {
         let mpv = mpv.clone();
@@ -131,6 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let weak = app.as_weak();
         app.window().set_rendering_notifier(move |state, api| match state {
             slint::RenderingState::RenderingSetup => {
+                settings::stage("GL ready");
                 if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
                     let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
                     let weak = weak.clone();
@@ -197,6 +204,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             slint::RenderingState::AfterRendering => {
+                FIRST_FRAME.with(|f| if !f.replace(true) { settings::stage("first frame") });
                 let Some(app) = weak.upgrade() else { return };
                 // While a video plays, the next frame is drawn right after this
                 // one (mpv's own wake-up does not always reach the window).
@@ -241,6 +249,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     backend::start(data.join("core"), |event| {
         let _ = slint::invoke_from_event_loop(move || screens::on_core_event(&event));
     })?;
+    settings::stage("core started");
+    images::trim_cache();
     runtime().spawn(async move {
         if let Err(e) = torrent::start(settings::data_dir().join("torrents")).await {
             settings::log(&e);
@@ -365,6 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    settings::stage("event loop");
     app.run()?;
     player::shutdown();
     // The renderer goes before the player.
@@ -379,6 +390,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 thread_local! {
+    static FIRST_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UPDATE_PAGE: RefCell<String> = const { RefCell::new(String::new()) };
 }
 

@@ -312,6 +312,7 @@ pub fn images_arrived() {
     if ready.is_empty() {
         return;
     }
+    crate::settings::stage(&format!("{} posters arrived", ready.len()));
     let Some(app) = app() else { return };
     let urls: Vec<String> = ready.iter().map(|(u, _)| u.clone()).collect();
     s(|s| {
@@ -424,6 +425,7 @@ fn refresh_board() {
     let count = new.len();
     if count > 0 && !s(|s| std::mem::replace(&mut s.board_seen, true)) {
         app.set_splash(false);
+        crate::settings::stage("home rows");
     }
     sync_rows(app.get_board(), new, |m| app.set_board(m));
     if count > s(|s| s.board_loaded) {
@@ -447,6 +449,7 @@ pub fn refresh_continue() {
     let Some(app) = app() else { return };
     let view = backend::view("continue_watching_preview");
     let items: Vec<Item> = view.get("items").and_then(Value::as_array).into_iter().flatten().map(|i| item(i, "")).collect();
+    crate::settings::stage(&format!("continue watching: {}", items.len()));
     app.set_continue_watching(model(items));
 }
 
