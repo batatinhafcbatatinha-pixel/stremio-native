@@ -112,18 +112,22 @@ fn library() -> Result<Library, libloading::Error> {
         }
         candidates.push((*name).into());
     }
-    let mut last = None;
+    // The error worth showing is that of a file that is there but does not
+    // load (a missing library of its own), not of the last name tried.
+    let (mut found, mut last) = (None, None);
     for candidate in candidates {
         let path = std::path::Path::new(&candidate);
-        if path.is_absolute() && !path.exists() {
+        let present = path.is_absolute();
+        if present && !path.exists() {
             continue;
         }
         match unsafe { Library::new(&candidate) } {
             Ok(lib) => return Ok(lib),
+            Err(e) if present && found.is_none() => found = Some(e),
             Err(e) => last = Some(e),
         }
     }
-    Err(last.unwrap_or(libloading::Error::DlOpenUnknown))
+    Err(found.or(last).unwrap_or(libloading::Error::DlOpenUnknown))
 }
 
 impl Api {

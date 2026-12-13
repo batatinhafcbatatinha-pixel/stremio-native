@@ -103,7 +103,7 @@ jobs:
           # libmpv and what it links load from inside the app, not Homebrew's.
           otool -L smoke/Stremio.app/Contents/Frameworks/*.dylib | grep -E "^\s+/(opt|usr/local)/" && exit 1
           brew unlink mpv
-          smoke/Stremio.app/Contents/MacOS/stremio-native --check-mpv
+          smoke/Stremio.app/Contents/MacOS/stremio-native --check-mpv || { otool -L smoke/Stremio.app/Contents/Frameworks/*.dylib; exit 1; }
           STREMIO_TIMING=1 smoke/Stremio.app/Contents/MacOS/stremio-native &
           pid=$!
           sleep 45
