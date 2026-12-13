@@ -44,6 +44,17 @@ Darwin)
     chmod u+w "$app/Contents/Frameworks/libmpv.2.dylib"
     install_name_tool -id @rpath/libmpv.2.dylib "$app/Contents/Frameworks/libmpv.2.dylib"
     dylibbundler -of -cd -b -x "$app/Contents/Frameworks/libmpv.2.dylib" -d "$app/Contents/Frameworks" -p @loader_path/
+    # dylibbundler can add the same rpath more than once, and macOS then
+    # refuses the library ("duplicate LC_RPATH"): keep one of each.
+    for lib in "$app"/Contents/Frameworks/*.dylib; do
+        otool -l "$lib" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | sort | uniq -d | while read -r rpath; do
+            count=$(otool -l "$lib" | awk '/cmd LC_RPATH/ { getline; getline; print $2 }' | grep -cx "$rpath")
+            while [ "$count" -gt 1 ]; do
+                install_name_tool -delete_rpath "$rpath" "$lib"
+                count=$((count - 1))
+            done
+        done
+    done
     # Unsigned by Apple: an ad-hoc signature, which Apple Silicon requires.
     codesign --force --deep --sign - "$app"
     arch=$(uname -m)
