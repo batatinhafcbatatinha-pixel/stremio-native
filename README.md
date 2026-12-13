@@ -58,18 +58,39 @@ does this with `Window::set_rendering_notifier`.
 | Anime4K, hardware decoding, quality scaling, user `mpv.conf` | mpv options; `mpv.conf` goes in the data folder (below) |
 | Linux and macOS apps (WebKitGTK / WKWebView over mpv) | this same program; the old shell's `linux/` and `macos/` are not needed |
 
+### Beyond the shell (the web fork's features, natively)
+
+Same rules and services as the web and TV apps; the companion service is
+[stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen)
+(address in Settings), and everything works, more simply, without it.
+
+| Feature | How |
+|---|---|
+| Scene frames on the seek bar and a strip of scenes when seeking by keys | Subgen's sprite sheets (`/sprites`); until they cover the video, or without Subgen, a hidden second mpv writes the frame (`frames.rs`) |
+| Skip recap, intro and credits; next episode from the credits | marks made here, Subgen (its marks, audio fingerprint detection, IntroDB), or TheIntroDB directly; marks can be set in the player (⋯ menu) and go to Subgen for the other devices (`segments.rs`) |
+| Technical panel, compatibility and HDR | mpv properties; tone mapping and HDR passthrough in Settings |
+| Speed 0.25–3×, seek step 1–30 s, A-B repeat, shortcuts you can change | `player.rs`, `shortcuts.rs` |
+| Subtitles from a file (dialog or drag and drop) or a link; AI subtitles | mpv `sub-add`; Subgen `/jobs` |
+| Audio and subtitle language remembered per series or film | `settings.json` |
+| Next source in the same language when one fails | `screens::next_source` (Settings switch) |
+| Live TV with what is on air, CH+/CH− | channel catalogs (type `tv`) of the installed addons; the fork's live TV addon (port 7862) is offered once (`live.rs`) |
+| Discover filters (year, length, IMDb rating, watched/library) | `screens.rs` |
+| Recommended for you, similar titles, more from the director | Cinemeta, the web's scoring (`taste.rs`) |
+| Lists: Favorites, Watch again, Gave up | `lists.rs` |
+| Library without an account (kept on this PC) | stremio-core's local profile |
+| Statistics | `stats.rs` |
+| Themes (Stremio's and the fork's, or one from an https link, the web's format) | `themes.rs`, `assets/themes.json`; also saved to the account's `interfaceTheme` |
+| Portuguese or English, from the system or Settings | Slint bundled translations (`translations/en`), the same file for the app's messages (`i18n.rs`) |
+| Watch together, cinema room with avatars and reactions | Subgen's party rooms over WebSocket, the web's look codes (`party.rs`, `avatar.rs`) |
+| X-Ray on pause | TVmaze / Wikidata cast, faces via Subgen `/xray/faces`; for animation the voices, with the Brazilian dub from the Dublagem Wiki (`xray.rs`) |
+
 Not carried over:
 
 - **RTX Video Super Resolution / True HDR** (`d3d11vpp`): needs mpv's
   Direct3D 11 output; mpv's render API, which draws the video under the
   interface, is OpenGL only.
-- The web fork's extras that were never part of the shell. Missing here:
-  X-Ray, watch together and the cinema room, frame preview on the seek bar,
-  themes, Discover filters, recommendations and similar titles, lists,
-  statistics, live TV, the technical panel, AI subtitles, recap/credits
-  skipping (only the intro from stremio-core), switching to the next source
-  when one fails, subtitle language remembered per series, A-B repeat and
-  extensions. The interface is in Portuguese only.
+- **The web fork's extensions** (user scripts): they are JavaScript, which
+  this app does not run by design (no browser engine, no JS).
 - **A streaming server for other devices.** The old shell also ran Stremio's
   Node server on port 11470, which phones and TVs on the network could use.
   This app streams torrents inside itself and serves only itself. To give

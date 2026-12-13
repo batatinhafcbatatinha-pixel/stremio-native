@@ -1,18 +1,26 @@
 // Stremio Fork desktop, native. The whole interface is Slint, drawn by the GPU
 // (OpenGL); the video is drawn by mpv into the same window and context, under
 // the interface (or into a corner, as the mini player).
-import { LineEdit, Button, ComboBox, Switch, ScrollView, ListView } from "std-widgets.slint";
+import { LineEdit, Button, ComboBox, Switch, ScrollView, ListView, Slider, Palette } from "std-widgets.slint";
 
+// Colors, set by the chosen theme (src/themes.rs).
 export global Theme {
-    out property <color> bg: #0f0d1a;
-    out property <color> panel: #1a1729;
-    out property <color> raised: #25213a;
-    out property <color> hover: #312b4d;
-    out property <color> accent: #7b5bf5;
-    out property <color> text: #f2f0fa;
-    out property <color> dim: #a49fbd;
-    out property <color> good: #3ecf8e;
-    out property <color> warn: #f5b942;
+    in-out property <color> bg: #0f0d1a;
+    in-out property <color> panel: #1a1729;
+    in-out property <color> raised: #25213a;
+    in-out property <color> hover: #312b4d;
+    in-out property <color> accent: #7b5bf5;
+    in-out property <color> accent-text: #f2f0fa;
+    in-out property <color> text: #f2f0fa;
+    in-out property <color> dim: #a49fbd;
+    in-out property <color> good: #3ecf8e;
+    in-out property <color> warn: #f5b942;
+    in-out property <color> overlay: #15121fe6;
+    in-out property <length> radius: 8px;
+    in-out property <color> curtain: #7a1424;
+    in-out property <color> seat: #5b1a2a;
+    in-out property <color> stage: #08060c;
+    in-out property <bool> light: false;
 }
 
 // Icons drawn as paths (24×24): system fonts lack many symbols.
@@ -44,6 +52,11 @@ export global Icons {
     out property <string> close: "M5 5 L19 19 M19 5 L5 19";
     out property <string> external: "M14 3 L21 3 L21 10 M21 3 L11 13 M19 14 L19 21 L3 21 L3 5 L10 5";
     out property <string> back: "M20 12 L4 12 M10 6 L4 12 L10 18";
+    out property <string> live: "M3 7 L21 7 L21 20 L3 20 Z M8 3 L12 7 L16 3";
+    out property <string> heart: "M12 20 L4 12 A4.5 4.5 0 0 1 12 6 A4.5 4.5 0 0 1 20 12 Z";
+    out property <string> more: "M5 11 L7 11 L7 13 L5 13 Z M11 11 L13 11 L13 13 L11 13 Z M17 11 L19 11 L19 13 L17 13 Z";
+    out property <string> people: "M9 4 A3 3 0 1 0 9 10 A3 3 0 1 0 9 4 Z M3 20 C3 14 15 14 15 20 M16 5 A3 3 0 0 1 16 11 M18 14 C20 15 21 17 21 20";
+    out property <string> chart: "M4 20 L4 10 M10 20 L10 4 M16 20 L16 13 M2 20 L22 20";
 }
 
 // A seek / volume bar: track, what is buffered, what was played, a thumb that
@@ -52,8 +65,18 @@ component Bar inherits Rectangle {
     in property <float> value;
     in property <float> maximum: 1;
     in property <float> buffered;
+    // The seek bar's preview: a frame and the time under the pointer.
+    in property <bool> previews;
+    in property <image> preview;
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+    pure callback label(float) -> string;
     callback changed(float);
     callback released(float);
+    callback hovered(float);
+    out property <bool> hovering: touch.has-hover;
+    property <float> under: clamp(touch.mouse-x / max(root.width, 1px), 0, 1) * root.maximum;
+    changed under => { if (touch.has-hover && root.previews) { root.hovered(root.under); } }
     property <float> dragged;
     property <float> shown: touch.pressed ? root.dragged : root.value;
     property <float> top: max(root.maximum, 0.001);
@@ -66,6 +89,24 @@ component Bar inherits Rectangle {
         background: #ffffff30;
         Rectangle { x: 0; width: parent.width * clamp(root.buffered / root.top, 0, 1); background: #ffffff50; border-radius: parent.border-radius; }
         Rectangle { x: 0; width: parent.width * clamp(root.shown / root.top, 0, 1); background: Theme.accent; border-radius: parent.border-radius; }
+        if root.loop-a >= 0: Rectangle {
+            x: parent.width * clamp(root.loop-a / root.top, 0, 1);
+            width: root.loop-b > root.loop-a ? parent.width * clamp((root.loop-b - root.loop-a) / root.top, 0, 1) : 3px;
+            background: #f5b94299;
+        }
+    }
+    if root.previews && touch.has-hover && root.maximum > 0: Rectangle {
+        property <length> w: root.preview.width > 0 ? 192px : 72px;
+        property <length> h: root.preview.width > 0 ? 108px + 24px : 26px;
+        width: self.w;
+        height: self.h;
+        x: clamp(touch.mouse-x - self.w / 2, 0, root.width - self.w);
+        y: -self.h - 8px;
+        border-radius: 6px;
+        background: #000000d8;
+        clip: true;
+        if root.preview.width > 0: Image { y: 0; height: 108px; width: parent.width; source: root.preview; image-fit: cover; }
+        Text { y: parent.height - 24px; height: 24px; width: parent.width; text: root.label(root.under); color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
     }
     Rectangle {
         width: 14px;
@@ -167,6 +208,59 @@ export struct Track {
     selected: bool,
 }
 
+// A scene frame of the seek strip.
+export struct Frame {
+    image: image,
+    time: float,
+    current: bool,
+}
+
+// Someone in a watch party (seat in the cinema room).
+export struct Person {
+    name: string,
+    initials: string,
+    skin: color,
+    hair: color,
+    hair-kind: int, // 0 bald, 1 short, 2 long, 3 tall (afro, mohawk, bun)
+    shirt: color,
+    glasses: bool,
+    hat: bool,
+    me: bool,
+    emote: string,
+}
+
+// X-Ray: an actor (and the character, and the dub voice).
+export struct CastMember {
+    actor: string,
+    character: string,
+    voice: string,
+    photo: image,
+    photo-url: string,
+    in-scene: bool,
+}
+
+// A player shortcut (Settings).
+export struct Shortcut {
+    action: string,
+    label: string,
+    key: string,
+}
+
+// A segment to skip (recap, intro, credits) of the playing episode.
+export struct SkipMark {
+    kind: string,
+    label: string,
+    range: string,
+    set: bool,
+}
+
+// A bar of a chart (Statistics).
+export struct Bar2 {
+    label: string,
+    value: float,
+    detail: string,
+}
+
 component Clickable inherits Rectangle {
     callback clicked;
     in property <bool> enabled: true;
@@ -188,7 +282,7 @@ component Chip inherits Clickable {
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
-        Text { text: root.text; color: Theme.text; font-size: 13px; vertical-alignment: center; }
+        Text { text: root.text; color: root.selected ? Theme.accent-text : Theme.text; font-size: 13px; vertical-alignment: center; }
     }
 }
 
@@ -216,12 +310,12 @@ component PillButton inherits Clickable {
     in property <bool> primary;
     height: 40px;
     border-radius: 20px;
-    background: root.primary ? (root.hovered ? #8f74ff : Theme.accent) : (root.hovered ? Theme.hover : Theme.raised);
+    background: root.primary ? (root.hovered ? Theme.accent.brighter(15%) : Theme.accent) : (root.hovered ? Theme.hover : Theme.raised);
     opacity: root.enabled ? 1 : 0.5;
     HorizontalLayout {
         padding-left: 18px;
         padding-right: 18px;
-        Text { text: root.text; color: Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; }
+        Text { text: root.text; color: root.primary ? Theme.accent-text : Theme.text; font-size: 14px; font-weight: 600; vertical-alignment: center; horizontal-alignment: center; }
     }
 }
 
@@ -236,7 +330,7 @@ component Poster inherits Clickable {
         y: root.hovered ? -4px : 0;
         animate y { duration: 120ms; }
         height: 222px;
-        border-radius: 8px;
+        border-radius: Theme.radius;
         clip: true;
         background: Theme.raised;
         border-width: root.hovered ? 2px : 0;
@@ -289,8 +383,8 @@ component PosterRow inherits Rectangle {
     height: 312px;
     property <length> step: 166px;
     Text { x: 32px; y: 6px; text: root.shelf.title; color: Theme.text; font-size: 18px; font-weight: 700; }
-    if root.shelf.loading && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: "Carregando…"; color: Theme.dim; }
-    if root.shelf.failed && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: "Nada aqui (o addon não respondeu)."; color: Theme.dim; }
+    if root.shelf.loading && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: @tr("Carregando…"); color: Theme.dim; }
+    if root.shelf.failed && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: @tr("Nada aqui (o addon não respondeu)."); color: Theme.dim; }
     flick := Flickable {
         x: 32px;
         y: 40px;
@@ -378,7 +472,7 @@ component SectionTitle inherits Text {
 component MenuPanel inherits Rectangle {
     in property <string> title;
     width: 340px;
-    background: #15121fee;
+    background: Theme.overlay;
     border-radius: 12px;
     clip: true;
     TouchArea { }
@@ -399,13 +493,80 @@ component TrackRow inherits Clickable {
         padding-left: 12px;
         padding-right: 12px;
         alignment: center;
-        Text { text: root.track.label; color: Theme.text; font-size: 14px; overflow: elide; }
-        if root.track.detail != "": Text { text: root.track.detail; color: root.track.selected ? Theme.text : Theme.dim; font-size: 11px; overflow: elide; }
+        Text { text: root.track.label; color: root.track.selected ? Theme.accent-text : Theme.text; font-size: 14px; overflow: elide; }
+        if root.track.detail != "": Text { text: root.track.detail; color: root.track.selected ? Theme.accent-text : Theme.dim; font-size: 11px; overflow: elide; }
+    }
+}
+
+// A party member's figure: a simple drawing of the web and TV avatar
+// (same look code: skin, hair, clothes, glasses, hat).
+component Avatar inherits Rectangle {
+    in property <Person> person;
+    width: 64px;
+    height: 76px;
+    Rectangle { x: 10px; y: 46px; width: 44px; height: 30px; border-radius: 14px; background: root.person.shirt; }
+    Rectangle { x: 27px; y: 38px; width: 10px; height: 10px; background: root.person.skin.darker(12%); }
+    if root.person.hair-kind == 2: Rectangle { x: 13px; y: 10px; width: 38px; height: 40px; border-radius: 14px; background: root.person.hair; }
+    Rectangle { x: 16px; y: 8px; width: 32px; height: 34px; border-radius: 16px; background: root.person.skin; }
+    if root.person.hair-kind == 1 || root.person.hair-kind == 2: Rectangle { x: 15px; y: 5px; width: 34px; height: 13px; border-radius: 7px; background: root.person.hair; }
+    if root.person.hair-kind == 3: Rectangle { x: 12px; y: 0px; width: 40px; height: 21px; border-radius: 11px; background: root.person.hair; }
+    if root.person.hat: Rectangle { x: 14px; y: 2px; width: 36px; height: 10px; border-radius: 5px; background: root.person.shirt.darker(35%); }
+    Rectangle { x: 24px; y: 23px; width: 4px; height: 4px; border-radius: 2px; background: #1c1410; }
+    Rectangle { x: 36px; y: 23px; width: 4px; height: 4px; border-radius: 2px; background: #1c1410; }
+    if root.person.glasses: Rectangle { x: 20px; y: 20px; width: 11px; height: 9px; border-radius: 3px; border-width: 1.5px; border-color: #111111; }
+    if root.person.glasses: Rectangle { x: 33px; y: 20px; width: 11px; height: 9px; border-radius: 3px; border-width: 1.5px; border-color: #111111; }
+    Rectangle { x: 28px; y: 33px; width: 8px; height: 2px; border-radius: 1px; background: #00000080; }
+}
+
+// A seat of the cinema room: the avatar, the seat's back, the name and a reaction.
+component Seat inherits Rectangle {
+    in property <Person> person;
+    width: 84px;
+    height: 120px;
+    Avatar { x: 10px; y: 4px; person: root.person; }
+    Rectangle { x: 4px; y: 58px; width: 76px; height: 40px; border-radius: 10px; background: Theme.seat; border-width: root.person.me ? 2px : 0; border-color: Theme.accent; }
+    Text { x: 0; y: 100px; width: parent.width; text: root.person.name; color: white; font-size: 11px; horizontal-alignment: center; overflow: elide; }
+    if root.person.emote != "": Rectangle {
+        x: 44px;
+        y: -18px;
+        height: 26px;
+        width: emote-text.preferred-width + 18px;
+        border-radius: 13px;
+        background: Theme.accent;
+        emote-text := Text { text: root.person.emote; color: Theme.accent-text; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+    }
+}
+
+// X-Ray: one actor.
+component CastCard inherits Rectangle {
+    in property <CastMember> member;
+    height: 64px;
+    border-radius: 10px;
+    background: root.member.in-scene ? Theme.accent.with-alpha(0.25) : #00000080;
+    init => { Posters.want(root.member.photo-url); }
+    changed member => { Posters.want(root.member.photo-url); }
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 10px;
+        Rectangle {
+            width: 48px;
+            height: 48px;
+            border-radius: 24px;
+            clip: true;
+            background: Theme.raised;
+            Image { source: root.member.photo; width: 48px; height: 48px; image-fit: cover; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.member.character != "" ? root.member.character : root.member.actor; color: white; font-size: 14px; font-weight: 600; overflow: elide; }
+            if root.member.character != "": Text { text: root.member.actor; color: #ffffffbb; font-size: 12px; overflow: elide; }
+            if root.member.voice != "": Text { text: @tr("Voz: ") + root.member.voice; color: Theme.warn; font-size: 11px; overflow: elide; }
+        }
     }
 }
 
 export component App inherits Window {
-    title: "Stremio";
+    title: @tr("Stremio");
     icon: @image-url("../images/icon.png");
     preferred-width: 1280px;
     preferred-height: 760px;
@@ -563,8 +724,114 @@ export component App inherits Window {
     callback activity();
     pure callback clock(float) -> string;
     in property <bool> controls-awake: true;
-    in-out property <int> menu: 0; // 0 none, 1 audio, 2 subtitles, 3 speed
+    in-out property <int> menu: 0; // 0 none, 1 audio, 2 subtitles, 3 speed, 4 more, 5 watch party
 
+    // ---- Home extras, lists, details extras ----
+    in property <[Row]> home-picks;
+    in property <[Choice]> library-lists;
+    in property <int> library-list;
+    callback library-list-select(int);
+    in property <bool> detail-favorite;
+    in property <bool> detail-rewatch;
+    in property <bool> detail-abandoned;
+    callback toggle-list(string);
+    in property <[Row]> detail-rows;
+
+    // ---- Discover filters ----
+    in property <[string]> filter-years;
+    in property <[string]> filter-runtimes;
+    in property <[string]> filter-ratings;
+    in property <[string]> filter-states;
+    in property <int> filter-year;
+    in property <int> filter-runtime;
+    in property <int> filter-rating;
+    in property <int> filter-state;
+    callback set-filter(string, int);
+
+    // ---- Statistics (page 8) ----
+    in property <[Bar2]> stats-numbers;
+    in property <[Bar2]> stats-months;
+    in property <[Bar2]> stats-types;
+    in property <[Row]> stats-top;
+
+    // ---- Live TV (page 7) ----
+    in property <[Row]> live-rows;
+    in property <string> live-status;
+    callback tune(Item);
+    callback channel-step(int);
+    in property <bool> channel-mode;
+
+    // ---- Settings extras ----
+    in property <[string]> language-names;
+    in property <int> language-index;
+    callback set-language(int);
+    in property <[string]> theme-names;
+    in property <int> theme-index;
+    callback set-theme(int);
+    callback load-theme-link(string);
+    in property <int> seek-step: 10;
+    callback set-seek-step(int);
+    in property <bool> auto-fallback: true;
+    callback set-auto-fallback(bool);
+    in property <[string]> tone-mappings;
+    in property <int> tone-mapping-index;
+    callback set-tone-mapping(int);
+    in property <bool> hdr-passthrough;
+    callback set-hdr-passthrough(bool);
+    in property <string> compat-info;
+    callback refresh-compat();
+    in property <[Shortcut]> shortcuts;
+    in-out property <int> capturing: -1;
+    callback set-shortcut(int, string);
+    callback reset-shortcuts();
+    in property <string> party-name;
+    callback set-party-name(string);
+
+    // ---- Player extras ----
+    in property <string> skip-label;
+    in property <bool> at-credits;
+    in property <bool> previews;
+    in property <image> preview-frame;
+    callback preview-at(float);
+    in property <[Frame]> strip;
+    in property <bool> strip-visible;
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+    callback ab-loop(int);
+    in property <bool> tech-visible;
+    in property <string> tech-info;
+    callback toggle-tech();
+    in property <[SkipMark]> skip-marks;
+    in property <bool> can-mark;
+    callback mark-segment(string, int);
+    in property <string> ai-status;
+    in property <bool> ai-available;
+    callback generate-ai();
+    callback load-subtitle(string);
+    callback pick-subtitle-file();
+    in property <bool> xray-on: true;
+    callback set-xray(bool);
+    in property <bool> xray-visible;
+    in property <string> xray-title;
+    in property <[CastMember]> xray-people;
+    in-out property <bool> xray-all;
+    in property <string> party-status;
+    in property <string> party-room;
+    in property <[Person]> party-people;
+    in property <bool> party-on;
+    in property <bool> theater: true;
+    callback set-theater(bool);
+    callback party-create();
+    callback party-join(string);
+    callback party-leave();
+    callback party-emote(string);
+    callback avatar-cycle(string);
+    in property <Person> my-avatar;
+
+    // The system widgets (fields, lists) follow the theme: light or dark.
+    property <bool> light-theme: Theme.light;
+    init => { Palette.color-scheme = Theme.light ? ColorScheme.light : ColorScheme.dark; }
+    changed light-theme => { Palette.color-scheme = self.light-theme ? ColorScheme.light : ColorScheme.dark; }
     property <bool> player-full: root.playing && !root.mini;
     property <bool> controls-visible: root.controls-awake || root.paused || root.menu != 0;
 
@@ -586,11 +853,12 @@ export component App inherits Window {
                     height: 56px;
                     Text { text: "S"; color: Theme.accent; font-size: 30px; font-weight: 900; horizontal-alignment: center; vertical-alignment: center; }
                 }
-                NavItem { icon: Icons.home; label: "Início"; active: root.page == 0; clicked => { root.navigate(0); } }
-                NavItem { icon: Icons.discover; label: "Explorar"; active: root.page == 1; clicked => { root.navigate(1); } }
-                NavItem { icon: Icons.library; label: "Biblioteca"; active: root.page == 2; clicked => { root.navigate(2); } }
-                NavItem { icon: Icons.addons; label: "Addons"; active: root.page == 4; clicked => { root.navigate(4); } }
-                NavItem { icon: Icons.settings; label: "Ajustes"; active: root.page == 5; clicked => { root.navigate(5); } }
+                NavItem { icon: Icons.home; label: @tr("Início"); active: root.page == 0; clicked => { root.navigate(0); } }
+                NavItem { icon: Icons.discover; label: @tr("Explorar"); active: root.page == 1; clicked => { root.navigate(1); } }
+                NavItem { icon: Icons.library; label: @tr("Biblioteca"); active: root.page == 2 || root.page == 8; clicked => { root.navigate(2); } }
+                NavItem { icon: Icons.live; label: @tr("TV ao vivo"); active: root.page == 7; clicked => { root.navigate(7); } }
+                NavItem { icon: Icons.addons; label: @tr("Addons"); active: root.page == 4; clicked => { root.navigate(4); } }
+                NavItem { icon: Icons.settings; label: @tr("Ajustes"); active: root.page == 5; clicked => { root.navigate(5); } }
             }
         }
 
@@ -612,12 +880,12 @@ export component App inherits Window {
                     spacing: 12px;
                     if root.page == 6 || root.page == 3: IconButton { icon: Icons.back; size: 40px; clicked => { root.back(); } }
                     search-box := LineEdit {
-                        placeholder-text: "Buscar filmes, séries, links magnet…";
+                        placeholder-text: @tr("Buscar filmes, séries, links magnet…");
                         text <=> root.query;
                         accepted(text) => { root.search(text); }
                     }
                     if root.update-available != "": PillButton {
-                        text: "Atualizar para " + root.update-available;
+                        text: @tr("Atualizar para ") + root.update-available;
                         primary: true;
                         clicked => { root.open-update(); }
                     }
@@ -631,7 +899,11 @@ export component App inherits Window {
                 VerticalLayout {
                 alignment: start;
                 if root.continue-watching.length > 0: PosterRow {
-                    shelf: { title: "Continuar assistindo", items: root.continue-watching };
+                    shelf: { title: @tr("Continuar assistindo"), items: root.continue-watching };
+                    open(item) => { root.open-item(item); }
+                }
+                for row in root.home-picks: PosterRow {
+                    shelf: row;
                     open(item) => { root.open-item(item); }
                 }
                 for row in root.board: PosterRow {
@@ -650,7 +922,7 @@ export component App inherits Window {
                     x: 32px;
                     y: 0;
                     width: parent.width - 64px;
-                    height: 124px;
+                    height: 168px;
                     spacing: 8px;
                     Flickable {
                         height: 34px;
@@ -676,16 +948,25 @@ export component App inherits Window {
                             for c[i] in root.discover-genres: Chip { text: c.label; selected: c.selected; clicked => { root.discover-select("genres", i); } }
                         }
                     }
+                    HorizontalLayout {
+                        height: 36px;
+                        spacing: 8px;
+                        alignment: start;
+                        ComboBox { width: 170px; model: root.filter-years; current-index: root.filter-year; selected => { root.set-filter("year", self.current-index); } }
+                        ComboBox { width: 180px; model: root.filter-runtimes; current-index: root.filter-runtime; selected => { root.set-filter("runtime", self.current-index); } }
+                        ComboBox { width: 150px; model: root.filter-ratings; current-index: root.filter-rating; selected => { root.set-filter("rating", self.current-index); } }
+                        ComboBox { width: 190px; model: root.filter-states; current-index: root.filter-state; selected => { root.set-filter("state", self.current-index); } }
+                    }
                 }
                 PosterGrid {
-                    y: 134px;
-                    height: parent.height - 134px;
+                    y: 178px;
+                    height: parent.height - 178px;
                     items: root.discover-items;
                     bottom: 60px;
                     open(item) => { root.open-item(item); }
                     reached-end => { root.discover-more(); }
                 }
-                if root.discover-loading: Text { y: parent.height - 40px; text: "Carregando…"; color: Theme.dim; horizontal-alignment: center; width: parent.width; }
+                if root.discover-loading: Text { y: parent.height - 40px; text: @tr("Carregando…"); color: Theme.dim; horizontal-alignment: center; width: parent.width; }
             }
 
             // Library: fixed filters above the grid
@@ -698,7 +979,13 @@ export component App inherits Window {
                     width: parent.width - 64px;
                     height: 90px;
                     spacing: 10px;
-                    SectionTitle { text: "Biblioteca"; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        for c[i] in root.library-lists: Chip { text: c.label; selected: c.selected; clicked => { root.library-list-select(i); } }
+                        Rectangle { width: 12px; }
+                        Chip { text: @tr("Estatísticas"); clicked => { root.navigate(8); } }
+                    }
                     Flickable {
                         height: 34px;
                         content-width: kinds.preferred-width;
@@ -715,7 +1002,8 @@ export component App inherits Window {
                     open(item) => { root.open-item(item); }
                 }
                 if root.library.length == 0: Text {
-                    text: root.logged-in ? "Nada na biblioteca ainda." : "Entre na sua conta (Ajustes) para ver a sua biblioteca.";
+                    text: root.library-list != 0 ? @tr("Esta lista está vazia. Use os botões da página de um título para adicionar.") : (root.logged-in ? @tr("Nada na biblioteca ainda.") : @tr("Nada na biblioteca ainda. Sem conta, ela fica só neste PC; entre na conta (Ajustes) para sincronizar."));
+                    wrap: word-wrap;
                     color: Theme.dim;
                     horizontal-alignment: center;
                     vertical-alignment: center;
@@ -732,6 +1020,103 @@ export component App inherits Window {
                 }
             }
 
+            // Live TV: the channel catalogs of the installed addons
+            if root.page == 7: ScrollView {
+                y: 64px;
+                height: parent.height - 64px;
+                VerticalLayout {
+                    alignment: start;
+                    HorizontalLayout {
+                        padding-left: 32px;
+                        padding-right: 32px;
+                        SectionTitle { text: @tr("TV ao vivo"); }
+                    }
+                    if root.live-status != "": HorizontalLayout {
+                        padding-left: 32px;
+                        padding-right: 32px;
+                        Text { text: root.live-status; color: Theme.dim; wrap: word-wrap; }
+                    }
+                    for row in root.live-rows: PosterRow {
+                        shelf: row;
+                        open(item) => { root.tune(item); }
+                    }
+                }
+            }
+
+            // Statistics
+            if root.page == 8: ScrollView {
+                y: 64px;
+                height: parent.height - 64px;
+                VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-bottom: 32px;
+                    spacing: 16px;
+                    alignment: start;
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        IconButton { icon: Icons.back; size: 40px; clicked => { root.navigate(2); } }
+                        SectionTitle { text: @tr("Estatísticas"); vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        alignment: start;
+                        for n in root.stats-numbers: Rectangle {
+                            width: 170px;
+                            height: 86px;
+                            border-radius: Theme.radius;
+                            background: Theme.panel;
+                            VerticalLayout {
+                                padding: 12px;
+                                alignment: center;
+                                Text { text: n.detail; color: Theme.text; font-size: 26px; font-weight: 800; }
+                                Text { text: n.label; color: Theme.dim; font-size: 12px; }
+                            }
+                        }
+                    }
+                    Text { text: @tr("Últimos 12 meses (horas)"); color: Theme.text; font-size: 16px; font-weight: 700; }
+                    Rectangle {
+                        height: 180px;
+                        border-radius: Theme.radius;
+                        background: Theme.panel;
+                        HorizontalLayout {
+                            padding: 12px;
+                            spacing: 6px;
+                            for m in root.stats-months: VerticalLayout {
+                                spacing: 4px;
+                                Text { text: m.detail; color: Theme.dim; font-size: 10px; horizontal-alignment: center; }
+                                Rectangle {
+                                    vertical-stretch: 1;
+                                    Rectangle {
+                                        y: parent.height - self.height;
+                                        height: max(2px, parent.height * m.value);
+                                        border-radius: 4px;
+                                        background: Theme.accent;
+                                    }
+                                }
+                                Text { text: m.label; color: Theme.dim; font-size: 11px; horizontal-alignment: center; }
+                            }
+                        }
+                    }
+                    Text { text: @tr("Por tipo"); color: Theme.text; font-size: 16px; font-weight: 700; }
+                    for t in root.stats-types: HorizontalLayout {
+                        spacing: 10px;
+                        height: 26px;
+                        Text { text: t.label; color: Theme.text; width: 120px; vertical-alignment: center; }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            Rectangle { x: 0; width: parent.width * t.value; height: 14px; border-radius: 7px; background: Theme.accent; }
+                        }
+                        Text { text: t.detail; color: Theme.dim; width: 160px; vertical-alignment: center; }
+                    }
+                    for row in root.stats-top: PosterRow {
+                        shelf: row;
+                        open(item) => { root.open-item(item); }
+                    }
+                }
+            }
+
             // Addons
             if root.page == 4: ScrollView {
                 y: 64px;
@@ -741,11 +1126,11 @@ export component App inherits Window {
                     padding-right: 32px;
                     padding-bottom: 32px;
                     spacing: 12px;
-                    SectionTitle { text: "Addons instalados"; }
+                    SectionTitle { text: @tr("Addons instalados"); }
                     HorizontalLayout {
                         spacing: 8px;
-                        addon-url := LineEdit { placeholder-text: "Endereço do addon (…/manifest.json ou stremio://…)"; }
-                        PillButton { text: "Instalar"; primary: true; clicked => { root.install-addon(addon-url.text); addon-url.text = ""; } }
+                        addon-url := LineEdit { placeholder-text: @tr("Endereço do addon (…/manifest.json ou stremio://…)"); }
+                        PillButton { text: @tr("Instalar"); primary: true; clicked => { root.install-addon(addon-url.text); addon-url.text = ""; } }
                     }
                     for addon in root.addons: Rectangle {
                         height: 72px;
@@ -757,14 +1142,14 @@ export component App inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 horizontal-stretch: 1;
-                                Text { text: addon.name + (addon.version != "" ? "  v" + addon.version : ""); color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
+                                Text { text: addon.name + (addon.version != "" ? @tr("  v") + addon.version : ""); color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
                                 Text { text: addon.description; color: Theme.dim; font-size: 12px; overflow: elide; }
                             }
-                            if addon.removable: PillButton { text: "Remover"; width: 120px; horizontal-stretch: 0; clicked => { root.uninstall-addon(addon.url); } }
-                            if !addon.removable: Text { text: "Padrão"; width: 120px; horizontal-alignment: center; color: Theme.dim; vertical-alignment: center; }
+                            if addon.removable: PillButton { text: @tr("Remover"); width: 120px; horizontal-stretch: 0; clicked => { root.uninstall-addon(addon.url); } }
+                            if !addon.removable: Text { text: @tr("Padrão"); width: 120px; horizontal-alignment: center; color: Theme.dim; vertical-alignment: center; }
                         }
                     }
-                    SectionTitle { text: "Mais addons"; }
+                    SectionTitle { text: @tr("Mais addons"); }
                     HorizontalLayout {
                         spacing: 8px;
                         alignment: start;
@@ -783,8 +1168,8 @@ export component App inherits Window {
                                 Text { text: addon.name; color: Theme.text; font-size: 15px; font-weight: 600; overflow: elide; }
                                 Text { text: addon.description; color: Theme.dim; font-size: 12px; overflow: elide; }
                             }
-                            if addon.installed: Text { text: "Instalado"; width: 120px; horizontal-alignment: center; color: Theme.good; vertical-alignment: center; }
-                            if !addon.installed: PillButton { text: "Instalar"; width: 120px; horizontal-stretch: 0; primary: true; clicked => { root.install-community(i); } }
+                            if addon.installed: Text { text: @tr("Instalado"); width: 120px; horizontal-alignment: center; color: Theme.good; vertical-alignment: center; }
+                            if !addon.installed: PillButton { text: @tr("Instalar"); width: 120px; horizontal-stretch: 0; primary: true; clicked => { root.install-community(i); } }
                         }
                     }
                 }
@@ -800,12 +1185,12 @@ export component App inherits Window {
                     padding-bottom: 32px;
                     spacing: 14px;
                     alignment: start;
-                    SectionTitle { text: "Conta"; }
+                    SectionTitle { text: @tr("Conta"); }
                     if root.logged-in: HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
-                        Text { text: "Conectado como " + root.account; color: Theme.text; vertical-alignment: center; }
-                        PillButton { text: "Sair"; clicked => { root.logout(); } }
+                        Text { text: @tr("Conectado como ") + root.account; color: Theme.text; vertical-alignment: center; }
+                        PillButton { text: @tr("Sair"); clicked => { root.logout(); } }
                     }
                     if !root.logged-in: HorizontalLayout {
                         spacing: 32px;
@@ -813,15 +1198,15 @@ export component App inherits Window {
                         VerticalLayout {
                             width: 320px;
                             spacing: 8px;
-                            email-box := LineEdit { placeholder-text: "E-mail"; input-type: text; }
-                            password-box := LineEdit { placeholder-text: "Senha"; input-type: password; accepted => { root.login(email-box.text, password-box.text); } }
-                            PillButton { text: "Entrar"; primary: true; clicked => { root.login(email-box.text, password-box.text); } }
+                            email-box := LineEdit { placeholder-text: @tr("E-mail"); input-type: text; }
+                            password-box := LineEdit { placeholder-text: @tr("Senha"); input-type: password; accepted => { root.login(email-box.text, password-box.text); } }
+                            PillButton { text: @tr("Entrar"); primary: true; clicked => { root.login(email-box.text, password-box.text); } }
                             if root.login-error != "": Text { text: root.login-error; color: #ff7a7a; wrap: word-wrap; }
                         }
                         VerticalLayout {
                             spacing: 8px;
                             alignment: start;
-                            if root.link-code == "": PillButton { text: "Entrar com o celular (QR)"; clicked => { root.login-link(); } }
+                            if root.link-code == "": PillButton { text: @tr("Entrar com o celular (QR)"); clicked => { root.login-link(); } }
                             if root.link-code != "": Rectangle {
                                 width: 180px;
                                 height: 180px;
@@ -829,26 +1214,45 @@ export component App inherits Window {
                                 border-radius: 8px;
                                 Image { source: root.link-qr; width: 170px; height: 170px; image-rendering: pixelated; }
                             }
-                            if root.link-code != "": Text { text: "Ou abra " + root.link-url + "\ne digite o código " + root.link-code; color: Theme.text; }
+                            if root.link-code != "": Text { text: @tr("Ou abra ") + root.link-url + @tr("\ne digite o código ") + root.link-code; color: Theme.text; }
                         }
                     }
 
-                    SectionTitle { text: "Fontes"; }
+                    SectionTitle { text: @tr("Interface"); }
                     HorizontalLayout {
                         spacing: 12px;
-                        Text { text: "Ordem padrão das fontes"; color: Theme.text; vertical-alignment: center; }
+                        Text { text: @tr("Idioma"); color: Theme.text; vertical-alignment: center; }
+                        ComboBox { model: root.language-names; current-index: root.language-index; selected => { root.set-language(self.current-index); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Tema"); color: Theme.text; vertical-alignment: center; }
+                        ComboBox { model: root.theme-names; current-index: root.theme-index; selected => { root.set-theme(self.current-index); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        theme-link := LineEdit { placeholder-text: @tr("Tema de um link (https://…/tema.json)"); accepted(t) => { root.load-theme-link(t); } }
+                        PillButton { text: @tr("Usar"); clicked => { root.load-theme-link(theme-link.text); } }
+                    }
+                    Text { text: @tr("O tema também vai para a conta: o app web e a TV usam o mesmo."); color: Theme.dim; wrap: word-wrap; }
+
+                    SectionTitle { text: @tr("Fontes"); }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Ordem padrão das fontes"); color: Theme.text; vertical-alignment: center; }
                         ComboBox {
                             model: root.sort-names;
                             current-index: root.default-sort;
                             selected(v) => { root.set-default-sort(self.current-index); }
                         }
                     }
-                    Text { text: "Velocidade da internet aprendida: " + root.speed + ". A \"Melhor combinação\" usa ela para evitar fontes que travam."; color: Theme.dim; wrap: word-wrap; }
+                    Text { text: @tr("Velocidade da internet aprendida: ") + root.speed + @tr(". A \"Melhor combinação\" usa ela para evitar fontes que travam."); color: Theme.dim; wrap: word-wrap; }
+                    Switch { text: @tr("Se uma fonte falhar, tentar a próxima no mesmo idioma"); checked: root.auto-fallback; toggled => { root.set-auto-fallback(self.checked); } }
 
-                    SectionTitle { text: "Player"; }
+                    SectionTitle { text: @tr("Player"); }
                     HorizontalLayout {
                         spacing: 12px;
-                        Text { text: "Anime4K (melhora animações, pesado na GPU)"; color: Theme.text; vertical-alignment: center; }
+                        Text { text: @tr("Anime4K (melhora animações, pesado na GPU)"); color: Theme.text; vertical-alignment: center; }
                         ComboBox {
                             model: root.anime4k-modes;
                             current-index: root.anime4k-index;
@@ -856,26 +1260,85 @@ export component App inherits Window {
                         }
                     }
                     Switch {
-                        text: "Decodificação por hardware";
+                        text: @tr("Decodificação por hardware");
                         checked: root.hardware-decoding;
                         toggled => { root.set-hardware-decoding(self.checked); }
                     }
-                    Text { text: "Legendas: cada legenda é alinhada à fala do vídeo e só aparecem as que encaixam. Fala via Subgen (endereço abaixo) ou, sem ele, pelo próprio app."; color: Theme.dim; wrap: word-wrap; }
                     HorizontalLayout {
-                        spacing: 8px;
-                        Text { text: "Subgen"; color: Theme.text; vertical-alignment: center; }
-                        subgen := LineEdit { text: root.subgen-url; accepted(t) => { root.set-subgen(t); } }
-                        PillButton { text: "Salvar"; clicked => { root.set-subgen(subgen.text); } }
+                        spacing: 12px;
+                        Text { text: @tr("Pulo dos botões e das setas: ") + root.seek-step + @tr(" s"); color: Theme.text; vertical-alignment: center; width: 260px; }
+                        Slider { minimum: 1; maximum: 30; value: root.seek-step; changed(v) => { root.set-seek-step(round(v)); } }
                     }
 
-                    SectionTitle { text: "Integrações"; }
-                    Switch { text: "Mostrar o que estou assistindo no Discord"; checked: root.discord; toggled => { root.set-discord(self.checked); } }
-                    Switch { text: "Procurar atualizações"; checked: root.check-updates; toggled => { root.set-check-updates(self.checked); } }
+                    SectionTitle { text: @tr("Vídeo e HDR"); }
+                    Switch { text: @tr("HDR direto para a tela (quando o Windows está em HDR)"); checked: root.hdr-passthrough; toggled => { root.set-hdr-passthrough(self.checked); } }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("HDR numa tela comum (mapeamento de tons)"); color: Theme.text; vertical-alignment: center; }
+                        ComboBox { model: root.tone-mappings; current-index: root.tone-mapping-index; selected => { root.set-tone-mapping(self.current-index); } }
+                    }
+                    Rectangle {
+                        height: compat.preferred-height + 24px;
+                        border-radius: Theme.radius;
+                        background: Theme.panel;
+                        compat := Text { x: 12px; y: 12px; width: parent.width - 24px; text: root.compat-info; color: Theme.dim; wrap: word-wrap; font-size: 12px; }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        PillButton { text: @tr("Verificar compatibilidade"); clicked => { root.refresh-compat(); } }
+                    }
 
-                    SectionTitle { text: "Sobre"; }
-                    Text { text: "Stremio nativo " + root.version + " — Slint + libmpv + stremio-core, sem navegador embutido nem Node.js."; color: Theme.dim; wrap: word-wrap; }
-                    Text { text: "Dados: " + root.data-dir; color: Theme.dim; wrap: word-wrap; }
-                    Text { text: "Atalhos do player: espaço pausa, ←/→ 10 s, ↑/↓ volume, F tela cheia, M mudo, , e . quadro a quadro, N próximo episódio, Esc volta."; color: Theme.dim; wrap: word-wrap; }
+                    SectionTitle { text: @tr("Atalhos do player"); }
+                    for k[i] in root.shortcuts: HorizontalLayout {
+                        spacing: 12px;
+                        height: 36px;
+                        Text { text: k.label; color: Theme.text; vertical-alignment: center; width: 260px; }
+                        Rectangle {
+                            width: 120px;
+                            border-radius: 6px;
+                            background: root.capturing == i ? Theme.accent : Theme.raised;
+                            Text { text: root.capturing == i ? @tr("Aperte uma tecla…") : k.key; color: root.capturing == i ? Theme.accent-text : Theme.text; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; }
+                        }
+                        PillButton { text: @tr("Mudar"); clicked => { root.capturing = i; } }
+                        Rectangle { }
+                    }
+                    if root.capturing >= 0: FocusScope {
+                        height: 0px;
+                        init => { self.focus(); }
+                        key-pressed(event) => {
+                            root.set-shortcut(root.capturing, event.text);
+                            root.capturing = -1;
+                            accept
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        PillButton { text: @tr("Restaurar atalhos"); clicked => { root.reset-shortcuts(); } }
+                    }
+                    Text { text: @tr("Esc sai da tela cheia ou volta; Backspace fecha o player."); color: Theme.dim; wrap: word-wrap; }
+
+                    SectionTitle { text: @tr("Sessão em grupo"); }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: @tr("Seu nome na sala"); color: Theme.text; vertical-alignment: center; }
+                        party-name-box := LineEdit { text: root.party-name; accepted(t) => { root.set-party-name(t); } }
+                        PillButton { text: @tr("Salvar"); clicked => { root.set-party-name(party-name-box.text); } }
+                    }
+                    Text { text: @tr("Legendas: cada legenda é alinhada à fala do vídeo e só aparecem as que encaixam. Fala via Subgen (endereço abaixo) ou, sem ele, pelo próprio app."); color: Theme.dim; wrap: word-wrap; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: @tr("Subgen"); color: Theme.text; vertical-alignment: center; }
+                        subgen := LineEdit { text: root.subgen-url; accepted(t) => { root.set-subgen(t); } }
+                        PillButton { text: @tr("Salvar"); clicked => { root.set-subgen(subgen.text); } }
+                    }
+
+                    SectionTitle { text: @tr("Integrações"); }
+                    Switch { text: @tr("Mostrar o que estou assistindo no Discord"); checked: root.discord; toggled => { root.set-discord(self.checked); } }
+                    Switch { text: @tr("Procurar atualizações"); checked: root.check-updates; toggled => { root.set-check-updates(self.checked); } }
+
+                    SectionTitle { text: @tr("Sobre"); }
+                    Text { text: @tr("Stremio nativo ") + root.version + @tr(" — Slint + libmpv + stremio-core, sem navegador embutido nem Node.js."); color: Theme.dim; wrap: word-wrap; }
+                    Text { text: @tr("Dados: ") + root.data-dir; color: Theme.dim; wrap: word-wrap; }
                 }
             }
 
@@ -891,7 +1354,7 @@ export component App inherits Window {
                     image-fit: cover;
                     opacity: 0.35;
                 }
-                Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, #0f0d1acc 45%, #0f0d1a55 100%); }
+                Rectangle { background: @linear-gradient(90deg, Theme.bg 0%, Theme.bg.with-alpha(0.8) 45%, Theme.bg.with-alpha(0.33) 100%); }
 
                 // Info (left)
                 ScrollView {
@@ -901,7 +1364,7 @@ export component App inherits Window {
                         padding: 32px;
                         spacing: 14px;
                         alignment: start;
-                        if root.detail-loading: Text { text: "Carregando…"; color: Theme.dim; }
+                        if root.detail-loading: Text { text: @tr("Carregando…"); color: Theme.dim; }
                         Rectangle {
                             height: 110px;
                             Image { source: root.detail-logo; height: 100px; width: min(parent.width, 420px); x: 0; image-fit: contain; horizontal-alignment: left; }
@@ -912,10 +1375,17 @@ export component App inherits Window {
                         HorizontalLayout {
                             spacing: 10px;
                             alignment: start;
-                            PillButton { text: root.detail-in-library ? "✓ Na biblioteca" : "+ Biblioteca"; clicked => { root.toggle-library(); } }
+                            PillButton { text: root.detail-in-library ? @tr("✓ Na biblioteca") : @tr("+ Biblioteca"); clicked => { root.toggle-library(); } }
+                            PillButton { text: root.detail-favorite ? @tr("♥ Favorito") : @tr("♡ Favoritar"); primary: root.detail-favorite; clicked => { root.toggle-list("favorites"); } }
+                            PillButton { text: @tr("Assistir novamente"); primary: root.detail-rewatch; clicked => { root.toggle-list("rewatch"); } }
+                            PillButton { text: @tr("Abandonei"); primary: root.detail-abandoned; clicked => { root.toggle-list("abandoned"); } }
                         }
                         Text { text: root.detail-description; color: Theme.text; wrap: word-wrap; font-size: 15px; }
                         Text { text: root.detail-people; color: Theme.dim; wrap: word-wrap; font-size: 13px; }
+                        for row in root.detail-rows: PosterRow {
+                            shelf: row;
+                            open(item) => { root.open-item(item); }
+                        }
                     }
                 }
 
@@ -923,7 +1393,7 @@ export component App inherits Window {
                 if root.detail-series && !root.streams-visible: Rectangle {
                     x: parent.width - 460px;
                     width: 460px;
-                    background: #15121fe6;
+                    background: Theme.overlay;
                     VerticalLayout {
                         padding: 16px;
                         spacing: 10px;
@@ -975,7 +1445,7 @@ export component App inherits Window {
                 if root.streams-visible: Rectangle {
                     x: parent.width - 460px;
                     width: 460px;
-                    background: #15121fe6;
+                    background: Theme.overlay;
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
@@ -1005,7 +1475,7 @@ export component App inherits Window {
                             for s in root.sources: Clickable {
                                 height: 96px;
                                 border-radius: 10px;
-                                background: self.hovered ? Theme.hover : (s.best ? #2a2350 : Theme.panel);
+                                background: self.hovered ? Theme.hover : (s.best ? Theme.accent.with-alpha(0.18) : Theme.panel);
                                 border-width: s.best ? 1px : 0;
                                 border-color: Theme.accent;
                                 clicked => { root.play-source(s); }
@@ -1021,7 +1491,7 @@ export component App inherits Window {
                                     VerticalLayout {
                                         alignment: center;
                                         spacing: 3px;
-                                        if s.best: Text { text: "★ Melhor combinação"; color: Theme.warn; font-size: 11px; font-weight: 700; }
+                                        if s.best: Text { text: @tr("★ Melhor combinação"); color: Theme.warn; font-size: 11px; font-weight: 700; }
                                         Text { text: s.description; color: Theme.text; font-size: 11px; wrap: word-wrap; max-height: 44px; overflow: elide; }
                                         Text { text: s.badges; color: s.debrid ? Theme.good : Theme.dim; font-size: 11px; overflow: elide; }
                                     }
@@ -1064,7 +1534,7 @@ export component App inherits Window {
         if root.loading: VerticalLayout {
             alignment: center;
             spacing: 6px;
-            Text { text: "Carregando…"; color: #ffffffdd; font-size: 18px; horizontal-alignment: center; }
+            Text { text: @tr("Carregando…"); color: #ffffffdd; font-size: 18px; horizontal-alignment: center; }
             Text { text: root.loading-detail; color: #ffffffaa; font-size: 13px; horizontal-alignment: center; }
         }
         if root.player-error != "": Rectangle {
@@ -1079,7 +1549,7 @@ export component App inherits Window {
                 Text { text: root.player-error; color: white; wrap: word-wrap; horizontal-alignment: center; }
                 HorizontalLayout {
                     alignment: center;
-                    PillButton { text: "Voltar"; clicked => { root.close-player(); } }
+                    PillButton { text: @tr("Voltar"); clicked => { root.close-player(); } }
                 }
             }
         }
@@ -1105,16 +1575,108 @@ export component App inherits Window {
             }
         }
 
+        // The cinema room (watch party): curtains at the sides, seats below.
+        if root.party-on && root.theater && !root.pip: Rectangle {
+            x: 0;
+            width: 36px;
+            background: @linear-gradient(90deg, Theme.curtain 0%, Theme.curtain.darker(40%) 70%, transparent 100%);
+        }
+        if root.party-on && root.theater && !root.pip: Rectangle {
+            x: parent.width - 36px;
+            width: 36px;
+            background: @linear-gradient(270deg, Theme.curtain 0%, Theme.curtain.darker(40%) 70%, transparent 100%);
+        }
+        if root.party-on && root.theater && !root.pip && root.party-people.length > 0: Rectangle {
+            y: parent.height - 124px - (root.controls-visible ? 120px : 0);
+            animate y { duration: 200ms; }
+            height: 124px;
+            background: @linear-gradient(0deg, Theme.stage.with-alpha(0.85) 0%, transparent 100%);
+            HorizontalLayout {
+                alignment: center;
+                spacing: 4px;
+                for person in root.party-people: Seat { person: person; }
+            }
+        }
+
+        // X-Ray: who is in the scene, while paused.
+        if root.xray-visible && root.paused && !root.pip && root.menu == 0: Rectangle {
+            x: 24px;
+            y: 84px;
+            width: 300px;
+            height: min(parent.height - 230px, 60px + (root.xray-all ? 6 : 4) * 70px);
+            border-radius: 12px;
+            background: #000000a8;
+            clip: true;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 6px;
+                HorizontalLayout {
+                    Text { text: root.xray-title; color: white; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Clickable {
+                        width: 110px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: self.hovered ? #ffffff30 : #ffffff18;
+                        clicked => { root.xray-all = !root.xray-all; }
+                        Text { text: root.xray-all ? @tr("Só em cena") : @tr("Elenco todo"); color: white; font-size: 12px; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
+                ListView {
+                    for m in root.xray-people: Rectangle {
+                        height: (root.xray-all || m.in-scene) ? 70px : 0px;
+                        visible: root.xray-all || m.in-scene;
+                        CastCard { y: 0; height: 64px; member: m; }
+                    }
+                }
+            }
+        }
+
+        // Technical information
+        if root.tech-visible && !root.pip: Rectangle {
+            x: parent.width - self.width - 24px;
+            y: 84px;
+            width: 360px;
+            height: tech-text.preferred-height + 24px;
+            border-radius: 10px;
+            background: #000000b8;
+            tech-text := Text { x: 12px; y: 12px; width: parent.width - 24px; text: root.tech-info; color: #e8e8e8; font-size: 12px; wrap: word-wrap; font-family: "Consolas"; }
+        }
+
+        // Scenes around the time being sought (keys and skip buttons).
+        if root.strip-visible && root.strip.length > 0 && !root.pip: HorizontalLayout {
+            y: parent.height - 120px - 116px;
+            height: 100px;
+            alignment: center;
+            spacing: 8px;
+            for f in root.strip: Rectangle {
+                width: f.current ? 178px : 150px;
+                height: f.current ? 100px : 84px;
+                y: f.current ? 0 : 8px;
+                border-radius: 6px;
+                clip: true;
+                background: #000000c0;
+                border-width: f.current ? 2px : 0;
+                border-color: Theme.accent;
+                Image { source: f.image; width: parent.width; height: parent.height; image-fit: cover; }
+                Rectangle {
+                    y: parent.height - 18px;
+                    height: 18px;
+                    background: #000000a0;
+                    Text { text: root.clock(f.time); color: white; font-size: 11px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+            }
+        }
+
         if root.skip-intro && !root.pip: PillButton {
             x: parent.width - self.width - 32px;
             y: parent.height - 190px;
-            text: "Pular abertura";
+            text: root.skip-label;
             clicked => { root.do-skip-intro(); }
         }
-        if root.next-available && root.duration > 0 && root.duration - root.position < 60 && !root.pip: PillButton {
+        if root.next-available && root.duration > 0 && (root.at-credits || root.duration - root.position < 60) && !root.pip: PillButton {
             x: parent.width - self.width - 32px;
             y: parent.height - 190px + (root.skip-intro ? -50px : 0);
-            text: "Próximo: " + root.next-title;
+            text: @tr("Próximo: ") + root.next-title;
             primary: true;
             clicked => { root.play-next(); }
         }
@@ -1139,15 +1701,23 @@ export component App inherits Window {
                         value: root.position;
                         maximum: root.duration;
                         buffered: root.buffered;
+                        previews: !root.pip;
+                        preview: root.preview-frame;
+                        loop-a: root.loop-a;
+                        loop-b: root.loop-b;
+                        label(v) => { return root.clock(v); }
+                        hovered(v) => { root.preview-at(v); }
                         released(v) => { root.seek(v); }
                     }
                     if !root.pip: Text { text: root.clock(root.duration); color: white; vertical-alignment: center; }
                 }
                 HorizontalLayout {
                     spacing: 6px;
-                    IconButton { icon: Icons.back10; clicked => { root.skip(-10); } }
+                    if !root.channel-mode: IconButton { icon: Icons.back10; clicked => { root.skip(-root.seek-step); } }
                     IconButton { icon: root.paused ? Icons.play : Icons.pause; filled: true; clicked => { root.toggle-pause(); } }
-                    IconButton { icon: Icons.forward10; clicked => { root.skip(10); } }
+                    if !root.channel-mode: IconButton { icon: Icons.forward10; clicked => { root.skip(root.seek-step); } }
+                    if root.channel-mode: IconButton { text: "CH−"; font: 13px; clicked => { root.channel-step(-1); } }
+                    if root.channel-mode: IconButton { text: "CH+"; font: 13px; clicked => { root.channel-step(1); } }
                     if !root.pip && root.next-available: IconButton { icon: Icons.next; filled: true; clicked => { root.play-next(); } }
                     if !root.pip: IconButton { icon: root.muted || root.volume == 0 ? Icons.muted : Icons.volume; clicked => { root.toggle-mute(); } }
                     if !root.pip: Bar {
@@ -1157,9 +1727,12 @@ export component App inherits Window {
                         changed(v) => { root.set-volume(v); }
                     }
                     Rectangle { }
-                    if !root.pip: IconButton { text: "1×"; font: 14px; clicked => { root.menu = root.menu == 3 ? 0 : 3; } }
+                    if !root.pip && root.loop-a >= 0: IconButton { text: root.loop-b >= 0 ? "A-B ✓" : "A-…"; font: 12px; size: 52px; clicked => { root.ab-loop(2); } }
+                    if !root.pip: IconButton { text: round(root.speed-value * 100) / 100 + "×"; font: 13px; clicked => { root.menu = root.menu == 3 ? 0 : 3; } }
                     if !root.pip: IconButton { text: "♪"; clicked => { root.menu = root.menu == 1 ? 0 : 1; } }
                     if !root.pip: IconButton { text: "CC"; font: 14px; clicked => { root.menu = root.menu == 2 ? 0 : 2; } }
+                    if !root.pip: IconButton { icon: Icons.people; clicked => { root.menu = root.menu == 5 ? 0 : 5; } }
+                    if !root.pip: IconButton { icon: Icons.more; filled: true; clicked => { root.menu = root.menu == 4 ? 0 : 4; } }
                     IconButton { icon: root.pip ? Icons.expand : Icons.pip; clicked => { root.toggle-pip(); } }
                     if !root.pip: IconButton { icon: root.fullscreen ? Icons.windowed : Icons.fullscreen; clicked => { root.toggle-fullscreen(); } }
                 }
@@ -1183,7 +1756,7 @@ export component App inherits Window {
             x: parent.width - self.width - 24px;
             y: parent.height - self.height - 130px;
             height: min(parent.height - 220px, 70px + root.audio-tracks.length * 54px);
-            title: "Áudio";
+            title: @tr("Áudio");
             ListView {
                 for t in root.audio-tracks: TrackRow { track: t; clicked => { root.select-audio(t.id); } }
             }
@@ -1193,7 +1766,7 @@ export component App inherits Window {
             y: 80px;
             width: 620px;
             height: parent.height - 220px;
-            title: "Legendas";
+            title: @tr("Legendas");
             if root.subtitle-status != "": Text { text: root.subtitle-status; color: Theme.dim; wrap: word-wrap; font-size: 12px; }
             HorizontalLayout {
                 spacing: 10px;
@@ -1208,9 +1781,22 @@ export component App inherits Window {
             HorizontalLayout {
                 spacing: 8px;
                 height: 40px;
-                Text { text: "Atraso"; color: Theme.text; vertical-alignment: center; }
+                sub-link := LineEdit { placeholder-text: @tr("Link ou caminho de uma legenda (.srt, .vtt, .ass)"); accepted(t) => { root.load-subtitle(t); self.text = ""; } }
+                PillButton { text: @tr("Abrir"); clicked => { root.load-subtitle(sub-link.text); sub-link.text = ""; } }
+                PillButton { text: @tr("Arquivo…"); clicked => { root.pick-subtitle-file(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                if root.ai-available: PillButton { text: @tr("Gerar legenda com IA"); clicked => { root.generate-ai(); } }
+                Text { text: root.ai-status; color: Theme.dim; font-size: 12px; vertical-alignment: center; wrap: word-wrap; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                height: 40px;
+                Text { text: @tr("Atraso"); color: Theme.text; vertical-alignment: center; }
                 IconButton { text: "−"; size: 36px; clicked => { root.subtitle-delay-by(-0.1); } }
-                Text { text: round(root.subtitle-delay * 10) / 10 + " s"; color: Theme.text; vertical-alignment: center; width: 60px; horizontal-alignment: center; }
+                Text { text: round(root.subtitle-delay * 10) / 10 + @tr(" s"); color: Theme.text; vertical-alignment: center; width: 60px; horizontal-alignment: center; }
                 IconButton { text: "+"; size: 36px; clicked => { root.subtitle-delay-by(0.1); } }
             }
         }
@@ -1218,11 +1804,116 @@ export component App inherits Window {
             x: parent.width - self.width - 24px;
             y: parent.height - self.height - 130px;
             width: 200px;
-            height: 360px;
-            title: "Velocidade";
-            for s in [0.5, 0.75, 1, 1.25, 1.5, 2]: TrackRow {
-                track: { id: s, label: s + "×", selected: abs(root.speed-value - s) < 0.01 };
-                clicked => { root.set-speed(s); }
+            height: min(parent.height - 220px, 60px + 10 * 36px);
+            title: @tr("Velocidade");
+            ListView {
+                for s in [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]: TrackRow {
+                    track: { id: s, label: s + "×", selected: abs(root.speed-value - s) < 0.01 };
+                    clicked => { root.set-speed(s); }
+                }
+            }
+        }
+        if root.menu == 4: MenuPanel {
+            x: parent.width - self.width - 24px;
+            y: 80px;
+            width: 420px;
+            height: parent.height - 220px;
+            title: @tr("Mais");
+            ScrollView {
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Switch { text: @tr("Informações técnicas"); checked: root.tech-visible; toggled => { root.toggle-tech(); } }
+                    Switch { text: @tr("X-Ray ao pausar (quem está em cena)"); checked: root.xray-on; toggled => { root.set-xray(self.checked); } }
+                    Text { text: @tr("Repetir um trecho (A-B)"); color: Theme.text; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        alignment: start;
+                        PillButton { text: root.loop-a >= 0 ? @tr("A ") + root.clock(root.loop-a) : @tr("Marcar A"); clicked => { root.ab-loop(0); } }
+                        PillButton { text: root.loop-b >= 0 ? @tr("B ") + root.clock(root.loop-b) : @tr("Marcar B"); enabled: root.loop-a >= 0; clicked => { root.ab-loop(1); } }
+                        PillButton { text: @tr("Limpar"); clicked => { root.ab-loop(2); } }
+                    }
+                    if root.can-mark: Text { text: @tr("Trechos para pular neste episódio"); color: Theme.text; font-weight: 700; }
+                    if root.can-mark: Text { text: @tr("Marque onde começa e termina: fica salvo e vale para os outros aparelhos (com o Subgen)."); color: Theme.dim; font-size: 12px; wrap: word-wrap; }
+                    if root.can-mark: VerticalLayout {
+                        spacing: 6px;
+                        for m in root.skip-marks: HorizontalLayout {
+                            spacing: 6px;
+                            height: 36px;
+                            VerticalLayout {
+                                width: 120px;
+                                alignment: center;
+                                Text { text: m.label; color: Theme.text; font-size: 13px; }
+                                Text { text: m.range; color: Theme.dim; font-size: 11px; }
+                            }
+                            PillButton { text: @tr("Começa aqui"); clicked => { root.mark-segment(m.kind, 0); } }
+                            PillButton { text: @tr("Termina aqui"); clicked => { root.mark-segment(m.kind, 1); } }
+                            if m.set: PillButton { text: "✕"; clicked => { root.mark-segment(m.kind, 2); } }
+                        }
+                    }
+                }
+            }
+        }
+        if root.menu == 5: MenuPanel {
+            x: parent.width - self.width - 24px;
+            y: 80px;
+            width: 440px;
+            height: parent.height - 220px;
+            title: @tr("Assistir junto");
+            ScrollView {
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: root.party-status; color: Theme.dim; wrap: word-wrap; font-size: 12px; }
+                    if !root.party-on: HorizontalLayout {
+                        spacing: 8px;
+                        PillButton { text: @tr("Criar sala"); primary: true; clicked => { root.party-create(); } }
+                    }
+                    if !root.party-on: HorizontalLayout {
+                        spacing: 8px;
+                        room-box := LineEdit { placeholder-text: @tr("Código da sala"); accepted(t) => { root.party-join(t); } }
+                        PillButton { text: @tr("Entrar"); clicked => { root.party-join(room-box.text); } }
+                    }
+                    if root.party-on: HorizontalLayout {
+                        spacing: 8px;
+                        Text { text: @tr("Sala"); color: Theme.text; vertical-alignment: center; }
+                        LineEdit { text: root.party-room; read-only: true; }
+                        PillButton { text: @tr("Sair"); clicked => { root.party-leave(); } }
+                    }
+                    if root.party-on: Text { text: @tr("Reagir"); color: Theme.text; font-weight: 700; }
+                    if root.party-on: HorizontalLayout {
+                        spacing: 4px;
+                        for e in [{id: "funny", label: @tr("Haha")}, {id: "love", label: @tr("Amei")}, {id: "wow", label: @tr("Uau")}, {id: "scared", label: @tr("Medo")}]: Chip { text: e.label; clicked => { root.party-emote(e.id); } }
+                    }
+                    if root.party-on: HorizontalLayout {
+                        spacing: 4px;
+                        for e in [{id: "sad", label: @tr("Triste")}, {id: "angry", label: @tr("Raiva")}, {id: "bored", label: @tr("Tédio")}, {id: "clap", label: @tr("Palmas")}]: Chip { text: e.label; clicked => { root.party-emote(e.id); } }
+                    }
+                    Switch { text: @tr("Sala de cinema (poltronas e cortinas)"); checked: root.theater; toggled => { root.set-theater(self.checked); } }
+                    Text { text: @tr("Seu avatar"); color: Theme.text; font-weight: 700; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Avatar { person: root.my-avatar; }
+                        VerticalLayout {
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Chip { text: @tr("Pele"); clicked => { root.avatar-cycle("skin"); } }
+                                Chip { text: @tr("Cabelo"); clicked => { root.avatar-cycle("hairStyle"); } }
+                                Chip { text: @tr("Cor do cabelo"); clicked => { root.avatar-cycle("hair"); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 4px;
+                                Chip { text: @tr("Roupa"); clicked => { root.avatar-cycle("shirt"); } }
+                                Chip { text: @tr("Óculos"); clicked => { root.avatar-cycle("glasses"); } }
+                                Chip { text: @tr("Chapéu"); clicked => { root.avatar-cycle("hat"); } }
+                                Chip { text: @tr("Sortear"); clicked => { root.avatar-cycle("random"); } }
+                            }
+                        }
+                    }
+                    if root.party-on: Text { text: @tr("Na sala"); color: Theme.text; font-weight: 700; }
+                    for person in root.party-people: Text { text: (person.me ? "• " + person.name + @tr(" (você)") : "• " + person.name); color: Theme.text; }
+                }
             }
         }
     }
@@ -1270,8 +1961,8 @@ export component App inherits Window {
         VerticalLayout {
             alignment: center;
             spacing: 12px;
-            Text { text: "Stremio"; color: Theme.text; font-size: 40px; font-weight: 900; horizontal-alignment: center; }
-            Text { text: "Carregando…"; color: Theme.dim; horizontal-alignment: center; }
+            Text { text: @tr("Stremio"); color: Theme.text; font-size: 40px; font-weight: 900; horizontal-alignment: center; }
+            Text { text: @tr("Carregando…"); color: Theme.dim; horizontal-alignment: center; }
         }
     }
 }

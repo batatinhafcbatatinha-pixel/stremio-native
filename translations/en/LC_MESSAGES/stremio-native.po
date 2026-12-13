@@ -1,0 +1,865 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Language: en\n"
+
+msgid "Carregando…"
+msgstr "Loading…"
+
+msgid "Nada aqui (o addon não respondeu)."
+msgstr "Nothing here (the addon did not answer)."
+
+msgid "Voz: "
+msgstr "Voice: "
+
+msgid "Stremio"
+msgstr "Stremio"
+
+msgid "Início"
+msgstr "Home"
+
+msgid "Explorar"
+msgstr "Discover"
+
+msgid "Biblioteca"
+msgstr "Library"
+
+msgid "TV ao vivo"
+msgstr "Live TV"
+
+msgid "Addons"
+msgstr "Addons"
+
+msgid "Ajustes"
+msgstr "Settings"
+
+msgid "Buscar filmes, séries, links magnet…"
+msgstr "Search films, series, magnet links…"
+
+msgid "Atualizar para "
+msgstr "Update to "
+
+msgid "Continuar assistindo"
+msgstr "Continue watching"
+
+msgid "Estatísticas"
+msgstr "Statistics"
+
+msgid "Esta lista está vazia. Use os botões da página de um título para adicionar."
+msgstr "This list is empty. Use the buttons on a title's page to add to it."
+
+msgid "Nada na biblioteca ainda."
+msgstr "Nothing in the library yet."
+
+msgid "Nada na biblioteca ainda. Sem conta, ela fica só neste PC; entre na conta (Ajustes) para sincronizar."
+msgstr "Nothing in the library yet. Without an account it stays on this PC; sign in (Settings) to sync it."
+
+msgid "Últimos 12 meses (horas)"
+msgstr "Last 12 months (hours)"
+
+msgid "Por tipo"
+msgstr "By type"
+
+msgid "Addons instalados"
+msgstr "Installed addons"
+
+msgid "Endereço do addon (…/manifest.json ou stremio://…)"
+msgstr "Addon address (…/manifest.json or stremio://…)"
+
+msgid "Instalar"
+msgstr "Install"
+
+msgid "  v"
+msgstr "  v"
+
+msgid "Remover"
+msgstr "Remove"
+
+msgid "Padrão"
+msgstr "Default"
+
+msgid "Mais addons"
+msgstr "More addons"
+
+msgid "Instalado"
+msgstr "Installed"
+
+msgid "Conta"
+msgstr "Account"
+
+msgid "Conectado como "
+msgstr "Signed in as "
+
+msgid "Sair"
+msgstr "Sign out"
+
+msgid "E-mail"
+msgstr "E-mail"
+
+msgid "Senha"
+msgstr "Password"
+
+msgid "Entrar"
+msgstr "Sign in"
+
+msgid "Entrar com o celular (QR)"
+msgstr "Sign in with your phone (QR)"
+
+msgid "Ou abra "
+msgstr "Or open "
+
+msgid "\ne digite o código "
+msgstr "\nand type the code "
+
+msgid "Interface"
+msgstr "Interface"
+
+msgid "Idioma"
+msgstr "Language"
+
+msgid "Tema"
+msgstr "Theme"
+
+msgid "Tema de um link (https://…/tema.json)"
+msgstr "Theme from a link (https://…/theme.json)"
+
+msgid "Usar"
+msgstr "Use"
+
+msgid "O tema também vai para a conta: o app web e a TV usam o mesmo."
+msgstr "The theme also goes to your account: the web app and the TV use the same one."
+
+msgid "Fontes"
+msgstr "Sources"
+
+msgid "Ordem padrão das fontes"
+msgstr "Default source order"
+
+msgid "Velocidade da internet aprendida: "
+msgstr "Internet speed learnt: "
+
+msgid ". A \"Melhor combinação\" usa ela para evitar fontes que travam."
+msgstr ". \"Best match\" uses it to avoid sources that stall."
+
+msgid "Se uma fonte falhar, tentar a próxima no mesmo idioma"
+msgstr "If a source fails, try the next one in the same language"
+
+msgid "Player"
+msgstr "Player"
+
+msgid "Anime4K (melhora animações, pesado na GPU)"
+msgstr "Anime4K (improves animation, heavy on the GPU)"
+
+msgid "Decodificação por hardware"
+msgstr "Hardware decoding"
+
+msgid "Pulo dos botões e das setas: "
+msgstr "Skip of the buttons and arrow keys: "
+
+msgid " s"
+msgstr " s"
+
+msgid "Vídeo e HDR"
+msgstr "Video and HDR"
+
+msgid "HDR direto para a tela (quando o Windows está em HDR)"
+msgstr "HDR straight to the screen (when Windows is in HDR)"
+
+msgid "HDR numa tela comum (mapeamento de tons)"
+msgstr "HDR on a regular screen (tone mapping)"
+
+msgid "Verificar compatibilidade"
+msgstr "Check compatibility"
+
+msgid "Atalhos do player"
+msgstr "Player shortcuts"
+
+msgid "Aperte uma tecla…"
+msgstr "Press a key…"
+
+msgid "Mudar"
+msgstr "Change"
+
+msgid "Restaurar atalhos"
+msgstr "Restore shortcuts"
+
+msgid "Esc sai da tela cheia ou volta; Backspace fecha o player."
+msgstr "Esc leaves full screen or goes back; Backspace closes the player."
+
+msgid "Sessão em grupo"
+msgstr "Watch party"
+
+msgid "Seu nome na sala"
+msgstr "Your name in the room"
+
+msgid "Salvar"
+msgstr "Save"
+
+msgid "Legendas: cada legenda é alinhada à fala do vídeo e só aparecem as que encaixam. Fala via Subgen (endereço abaixo) ou, sem ele, pelo próprio app."
+msgstr "Subtitles: each subtitle is aligned to the video's speech and only the ones that fit are shown. Speech via Subgen (address below) or, without it, by the app itself."
+
+msgid "Subgen"
+msgstr "Subgen"
+
+msgid "Integrações"
+msgstr "Integrations"
+
+msgid "Mostrar o que estou assistindo no Discord"
+msgstr "Show what I am watching on Discord"
+
+msgid "Procurar atualizações"
+msgstr "Check for updates"
+
+msgid "Sobre"
+msgstr "About"
+
+msgid "Stremio nativo "
+msgstr "Native Stremio "
+
+msgid " — Slint + libmpv + stremio-core, sem navegador embutido nem Node.js."
+msgstr " — Slint + libmpv + stremio-core, no embedded browser and no Node.js."
+
+msgid "Dados: "
+msgstr "Data: "
+
+msgid "✓ Na biblioteca"
+msgstr "✓ In library"
+
+msgid "+ Biblioteca"
+msgstr "+ Library"
+
+msgid "♥ Favorito"
+msgstr "♥ Favorite"
+
+msgid "♡ Favoritar"
+msgstr "♡ Favorite"
+
+msgid "Assistir novamente"
+msgstr "Watch again"
+
+msgid "Abandonei"
+msgstr "Gave up"
+
+msgid "★ Melhor combinação"
+msgstr "★ Best match"
+
+msgid "Voltar"
+msgstr "Back"
+
+msgid "Só em cena"
+msgstr "In the scene"
+
+msgid "Elenco todo"
+msgstr "Whole cast"
+
+msgid "Próximo: "
+msgstr "Next: "
+
+msgid "Áudio"
+msgstr "Audio"
+
+msgid "Legendas"
+msgstr "Subtitles"
+
+msgid "Link ou caminho de uma legenda (.srt, .vtt, .ass)"
+msgstr "Link or path of a subtitle (.srt, .vtt, .ass)"
+
+msgid "Abrir"
+msgstr "Open"
+
+msgid "Arquivo…"
+msgstr "File…"
+
+msgid "Gerar legenda com IA"
+msgstr "Generate subtitles with AI"
+
+msgid "Atraso"
+msgstr "Delay"
+
+msgid "Velocidade"
+msgstr "Speed"
+
+msgid "Mais"
+msgstr "More"
+
+msgid "Informações técnicas"
+msgstr "Technical information"
+
+msgid "X-Ray ao pausar (quem está em cena)"
+msgstr "X-Ray when paused (who is in the scene)"
+
+msgid "Repetir um trecho (A-B)"
+msgstr "Repeat a section (A-B)"
+
+msgid "A "
+msgstr "A "
+
+msgid "Marcar A"
+msgstr "Set A"
+
+msgid "B "
+msgstr "B "
+
+msgid "Marcar B"
+msgstr "Set B"
+
+msgid "Limpar"
+msgstr "Clear"
+
+msgid "Trechos para pular neste episódio"
+msgstr "Sections to skip in this episode"
+
+msgid "Marque onde começa e termina: fica salvo e vale para os outros aparelhos (com o Subgen)."
+msgstr "Mark where it starts and ends: it is saved and applies to your other devices (with Subgen)."
+
+msgid "Começa aqui"
+msgstr "Starts here"
+
+msgid "Termina aqui"
+msgstr "Ends here"
+
+msgid "Assistir junto"
+msgstr "Watch together"
+
+msgid "Criar sala"
+msgstr "Create room"
+
+msgid "Código da sala"
+msgstr "Room code"
+
+msgid "Sala"
+msgstr "Room"
+
+msgid "Reagir"
+msgstr "React"
+
+msgid "Haha"
+msgstr "Haha"
+
+msgid "Amei"
+msgstr "Love it"
+
+msgid "Uau"
+msgstr "Wow"
+
+msgid "Medo"
+msgstr "Scary"
+
+msgid "Triste"
+msgstr "Sad"
+
+msgid "Raiva"
+msgstr "Angry"
+
+msgid "Tédio"
+msgstr "Bored"
+
+msgid "Palmas"
+msgstr "Clap"
+
+msgid "Sala de cinema (poltronas e cortinas)"
+msgstr "Cinema room (seats and curtains)"
+
+msgid "Seu avatar"
+msgstr "Your avatar"
+
+msgid "Pele"
+msgstr "Skin"
+
+msgid "Cabelo"
+msgstr "Hair"
+
+msgid "Cor do cabelo"
+msgstr "Hair color"
+
+msgid "Roupa"
+msgstr "Clothes"
+
+msgid "Óculos"
+msgstr "Glasses"
+
+msgid "Chapéu"
+msgstr "Hat"
+
+msgid "Sortear"
+msgstr "Random"
+
+msgid "Na sala"
+msgstr "In the room"
+
+msgid " (você)"
+msgstr " (you)"
+
+msgid "Tema do link"
+msgstr "Theme from a link"
+
+msgid "Carregando o tema…"
+msgstr "Loading the theme…"
+
+msgid "Tema \"{}\" aplicado."
+msgstr "Theme \"{}\" applied."
+
+msgid "Não deu para usar o tema: {}"
+msgstr "Could not use the theme: {}"
+
+msgid "Essa tecla é reservada (Esc e Backspace saem do player)."
+msgstr "That key is reserved (Esc and Backspace leave the player)."
+
+msgid "Adicionado a {}."
+msgstr "Added to {}."
+
+msgid "Recomendados para você"
+msgstr "Recommended for you"
+
+msgid "Títulos parecidos"
+msgstr "Similar titles"
+
+msgid "Mais de {}"
+msgstr "More from {}"
+
+msgid "Mais assistidos"
+msgstr "Most watched"
+
+msgid "Filmes"
+msgstr "Films"
+
+msgid "Séries"
+msgstr "Series"
+
+msgid "TV"
+msgstr "TV"
+
+msgid "Outros"
+msgstr "Other"
+
+msgid "Nenhum addon de canais instalado. Instale um addon com catálogo de TV (tipo \"tv\") em Addons."
+msgstr "No channel addon installed. Install an addon with a TV catalog (type \"tv\") in Addons."
+
+msgid "Carregando canais…"
+msgstr "Loading channels…"
+
+msgid "Os addons de canais não responderam."
+msgstr "The channel addons did not answer."
+
+msgid "Sintonizando"
+msgstr "Tuning in to"
+
+msgid "Este canal não tem uma fonte tocável agora."
+msgstr "This channel has no playable source right now."
+
+msgid "Link não reconhecido."
+msgstr "Link not recognized."
+
+msgid "Endereço do Subgen salvo."
+msgstr "Subgen address saved."
+
+msgid "Nome salvo."
+msgstr "Name saved."
+
+msgid "Crie uma sala e passe o código, ou entre com o código de alguém. Todos precisam abrir o mesmo título."
+msgstr "Create a room and share the code, or join with someone's code. Everyone needs to open the same title."
+
+msgid "Não foi possível tocar: {}"
+msgstr "Could not play: {}"
+
+msgid "A fonte falhou; tentando a próxima no mesmo idioma…"
+msgstr "The source failed; trying the next one in the same language…"
+
+msgid "Torrent sem informações suficientes."
+msgstr "Torrent without enough information."
+
+msgid "Esta fonte não tem um endereço tocável."
+msgstr "This source has no playable address."
+
+msgid "Aberto no navegador."
+msgstr "Opened in the browser."
+
+msgid "Este tipo de fonte não é suportado."
+msgstr "This kind of source is not supported."
+
+msgid "Não foi possível abrir o torrent: {}"
+msgstr "Could not open the torrent: {}"
+
+msgid "Baixando o começo do vídeo…"
+msgstr "Downloading the start of the video…"
+
+msgid "Conectando ao servidor do vídeo…"
+msgstr "Connecting to the video's server…"
+
+msgid "Sem próximo episódio: {}"
+msgstr "No next episode: {}"
+
+msgid "Não foi possível abrir este vídeo. Tente outra fonte."
+msgstr "Could not open this video. Try another source."
+
+msgid "{} pares · {} MB/s"
+msgstr "{} peers · {} MB/s"
+
+msgid "Recebendo {} MB/s · {} s prontos"
+msgstr "Receiving {} MB/s · {} s ready"
+
+msgid "Esta fonte ainda não está pronta no serviço de debrid (veio só um aviso em vídeo). Escolha outra fonte."
+msgstr "This source is not ready yet at the debrid service (only a video notice came). Choose another source."
+
+msgid "início em {}, falta o fim"
+msgstr "starts at {}, end missing"
+
+msgid "não marcado"
+msgstr "not marked"
+
+msgid "{} marcado."
+msgstr "{} marked."
+
+msgid "Marque o início antes do fim."
+msgstr "Mark the start before the end."
+
+msgid "O ponto B precisa vir depois do A."
+msgstr "Point B must come after A."
+
+msgid "Vídeo"
+msgstr "Video"
+
+msgid "Cor"
+msgstr "Color"
+
+msgid "pico"
+msgstr "peak"
+
+msgid "Decodificação"
+msgstr "Decoding"
+
+msgid "canais"
+msgstr "channels"
+
+msgid "Quadros perdidos"
+msgstr "Dropped frames"
+
+msgid "atrasados"
+msgstr "late"
+
+msgid "Cache"
+msgstr "Cache"
+
+msgid "Taxa do vídeo"
+msgstr "Video bitrate"
+
+msgid "pares"
+msgstr "peers"
+
+msgid "Saída"
+msgstr "Output"
+
+msgid "O player não está carregado."
+msgstr "The player is not loaded."
+
+msgid "Interoperabilidade da GPU"
+msgstr "GPU interop"
+
+msgid "Mapeamento de tons"
+msgstr "Tone mapping"
+
+msgid "HDR direto para a tela"
+msgstr "HDR straight to the screen"
+
+msgid "Telas"
+msgstr "Screens"
+
+msgid "Vídeos HDR (PQ/HLG) são convertidos para a tela comum com o mapeamento escolhido; com o Windows em HDR e a opção ligada, vão direto."
+msgstr "HDR videos (PQ/HLG) are converted for a regular screen with the chosen mapping; with Windows in HDR and the option on, they go straight through."
+
+msgid "Faixa {}"
+msgstr "Track {}"
+
+msgid "Desligadas"
+msgstr "Off"
+
+msgid "{} opção(ões)"
+msgstr "{} option(s)"
+
+msgid "em sincronia com a fala"
+msgstr "in sync with the speech"
+
+msgid "No arquivo do vídeo"
+msgstr "In the video file"
+
+msgid "sem ajuste automático"
+msgstr "no automatic timing"
+
+msgid "Alinhando as legendas à fala do vídeo…"
+msgstr "Aligning the subtitles to the video's speech…"
+
+msgid "Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar)."
+msgstr "The speech of this video could not be measured: subtitles are shown without automatic timing (use the delay if needed)."
+
+msgid "Nenhuma legenda dos addons encaixou neste vídeo."
+msgstr "No addon subtitle fits this video."
+
+msgid "{} legenda(s) em sincronia com a fala."
+msgstr "{} subtitle(s) in sync with the speech."
+
+msgid "Preparando o torrent para o VLC…"
+msgstr "Preparing the torrent for VLC…"
+
+msgid "Esta fonte não tem um endereço para o VLC."
+msgstr "This source has no address for VLC."
+
+msgid "Arquivo de legenda não encontrado."
+msgstr "Subtitle file not found."
+
+msgid "Legenda carregada."
+msgstr "Subtitle loaded."
+
+msgid "Arraste o arquivo da legenda para a janela, ou cole o caminho."
+msgstr "Drag the subtitle file onto the window, or paste its path."
+
+msgid "Precisa do Subgen (Ajustes) para gerar legendas."
+msgstr "Subgen (Settings) is needed to generate subtitles."
+
+msgid "O Subgen não consegue ler este vídeo (torrent tocando só neste PC)."
+msgstr "Subgen cannot read this video (a torrent playing only on this PC)."
+
+msgid "Pedindo a legenda ao Subgen…"
+msgstr "Asking Subgen for the subtitle…"
+
+msgid "O Subgen não aceitou o pedido."
+msgstr "Subgen did not accept the request."
+
+msgid "Legenda gerada."
+msgstr "Subtitle generated."
+
+msgid "O Subgen não conseguiu: {}"
+msgstr "Subgen could not do it: {}"
+
+msgid "Gerando legenda: {}{}"
+msgstr "Generating subtitle: {}{}"
+
+msgid "O Subgen parou de responder."
+msgstr "Subgen stopped answering."
+
+msgid "Vozes"
+msgstr "Voices"
+
+msgid "Elenco"
+msgstr "Cast"
+
+msgid "Em cena"
+msgstr "In the scene"
+
+msgid "Pular resumo"
+msgstr "Skip recap"
+
+msgid "Pular créditos"
+msgstr "Skip credits"
+
+msgid "Pular abertura"
+msgstr "Skip intro"
+
+msgid "Resumo"
+msgstr "Recap"
+
+msgid "Abertura"
+msgstr "Intro"
+
+msgid "Créditos"
+msgstr "Credits"
+
+msgid "ainda não medida (usando {} Mbps)"
+msgstr "not measured yet (using {} Mbps)"
+
+msgid "Conectado à sua conta."
+msgstr "Signed in to your account."
+
+msgid "Você saiu da conta."
+msgstr "You signed out."
+
+msgid "Addon instalado."
+msgstr "Addon installed."
+
+msgid "Addon removido."
+msgstr "Addon removed."
+
+msgid "Canais"
+msgstr "Channels"
+
+msgid "Todos"
+msgstr "All"
+
+msgid "Especiais"
+msgstr "Specials"
+
+msgid "Temporada {}"
+msgstr "Season {}"
+
+msgid "Episódio {}"
+msgstr "Episode {}"
+
+msgid "Não foi possível carregar este título."
+msgstr "Could not load this title."
+
+msgid "Buscando fontes em {} addon(s)…"
+msgstr "Looking for sources in {} addon(s)…"
+
+msgid "Não está pronto no serviço"
+msgstr "Not ready at the service"
+
+msgid "Não cabe no disco"
+msgstr "Does not fit on the disk"
+
+msgid "Instalando addon…"
+msgstr "Installing addon…"
+
+msgid "Espaço"
+msgstr "Space"
+
+msgid "Pausar / continuar"
+msgstr "Pause / resume"
+
+msgid "Voltar alguns segundos"
+msgstr "Back a few seconds"
+
+msgid "Avançar alguns segundos"
+msgstr "Forward a few seconds"
+
+msgid "Aumentar o volume"
+msgstr "Volume up"
+
+msgid "Diminuir o volume"
+msgstr "Volume down"
+
+msgid "Mudo"
+msgstr "Mute"
+
+msgid "Tela cheia"
+msgstr "Full screen"
+
+msgid "Quadro anterior"
+msgstr "Previous frame"
+
+msgid "Próximo quadro"
+msgstr "Next frame"
+
+msgid "Próximo episódio"
+msgstr "Next episode"
+
+msgid "Pular abertura / resumo"
+msgstr "Skip intro / recap"
+
+msgid "Menu de legendas"
+msgstr "Subtitles menu"
+
+msgid "Menu de áudio"
+msgstr "Audio menu"
+
+msgid "Mais devagar"
+msgstr "Slower"
+
+msgid "Mais rápido"
+msgstr "Faster"
+
+msgid "Repetir trecho (A, B, limpar)"
+msgstr "Repeat section (A, B, clear)"
+
+msgid "Próximo canal"
+msgstr "Next channel"
+
+msgid "Canal anterior"
+msgstr "Previous channel"
+
+msgid "Minha biblioteca"
+msgstr "My library"
+
+msgid "Favoritos"
+msgstr "Favorites"
+
+msgid "Automático"
+msgstr "Automatic"
+
+msgid "BT.2390 (fiel)"
+msgstr "BT.2390 (accurate)"
+
+msgid "Hable (filme)"
+msgstr "Hable (film)"
+
+msgid "Mobius (suave)"
+msgstr "Mobius (smooth)"
+
+msgid "Cortar (mais claro)"
+msgstr "Clip (brighter)"
+
+msgid "Do sistema"
+msgstr "System"
+
+msgid "Português"
+msgstr "Português"
+
+msgid "English"
+msgstr "English"
+
+msgid "Desligado"
+msgstr "Off"
+
+msgid "Modo A (HQ)"
+msgstr "Mode A (HQ)"
+
+msgid "Modo B (HQ)"
+msgstr "Mode B (HQ)"
+
+msgid "Modo C (HQ)"
+msgstr "Mode C (HQ)"
+
+msgid "Qualquer ano"
+msgstr "Any year"
+
+msgid "De 2020 em diante"
+msgstr "2020 onwards"
+
+msgid "De 2010 em diante"
+msgstr "2010 onwards"
+
+msgid "De 2000 em diante"
+msgstr "2000 onwards"
+
+msgid "Antes de 2000"
+msgstr "Before 2000"
+
+msgid "Qualquer duração"
+msgstr "Any length"
+
+msgid "Até 30 min"
+msgstr "Up to 30 min"
+
+msgid "Até 1 h"
+msgstr "Up to 1 h"
+
+msgid "Até 2 h"
+msgstr "Up to 2 h"
+
+msgid "Qualquer nota"
+msgstr "Any rating"
+
+msgid "IMDb 6+"
+msgstr "IMDb 6+"
+
+msgid "IMDb 7+"
+msgstr "IMDb 7+"
+
+msgid "IMDb 8+"
+msgstr "IMDb 8+"
+
+msgid "Tudo"
+msgstr "Everything"
+
+msgid "Não assistidos"
+msgstr "Not watched"
+
+msgid "Na biblioteca"
+msgstr "In the library"
+
+msgid "Fora da biblioteca"
+msgstr "Not in the library"
+
+msgid "Direção"
+msgstr "Director"
+
+msgid "Roteiro"
+msgstr "Writers"

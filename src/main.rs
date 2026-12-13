@@ -3,18 +3,33 @@
 //! librqbit for torrents. No browser engine, no web page, no Node.js.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod avatar;
 mod backend;
+mod companion;
+mod extras;
+mod frames;
+mod i18n;
 mod images;
 mod integrations;
 mod languages;
+mod lists;
+mod live;
 mod mpv;
+mod party;
 mod player;
 mod screens;
+mod segments;
 mod settings;
+mod shortcuts;
+mod stats;
+mod store;
 mod streams;
 mod subtitles;
+mod taste;
+mod themes;
 mod torrent;
 mod tray;
+mod xray;
 
 use glow::HasContext;
 use slint::ComponentHandle;
@@ -29,7 +44,7 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     &stremio_mobile::app::env::TOKIO
 }
 
-fn clock(seconds: f32) -> String {
+pub fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
@@ -253,6 +268,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     wire(&app);
+    // Files dropped on the window: a subtitle while playing, a video or torrent otherwise.
+    {
+        use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
+        app.window().on_winit_window_event(|_, event| {
+            if let winit::event::WindowEvent::DroppedFile(path) = event {
+                player::dropped(path);
+            }
+            EventResult::Propagate
+        });
+    }
+    // The person's recommendations, once the library has loaded.
+    slint::Timer::single_shot(Duration::from_secs(6), || extras::refresh_picks(false));
 
     // stremio-core: events come on its threads, the interface reads on its own.
     let data = settings::data_dir();
@@ -306,7 +333,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     show_window(&app);
                     match integrations::parse_link(link) {
                         Some(link) => screens::open_link(link),
-                        None => screens::toast("Link não reconhecido."),
+                        None => screens::toast(&crate::i18n::tr("Link não reconhecido.")),
                     }
                 }
             }
@@ -463,7 +490,7 @@ fn wire(app: &App) {
     app.on_set_check_updates(|on| settings::update(|s| s.check_updates = on));
     app.on_set_subgen(|url| {
         settings::update(|s| s.subgen_url = url.trim().trim_end_matches('/').to_owned());
-        screens::toast("Endereço do Subgen salvo.");
+        screens::toast(&crate::i18n::tr("Endereço do Subgen salvo."));
     });
     app.on_set_default_sort(|i| {
         let key = screens::SORTS.get(i.max(0) as usize).map(|(_, k, _)| *k).unwrap_or("best");
@@ -493,4 +520,61 @@ fn wire(app: &App) {
     app.on_frame_step(player::frame_step);
     app.on_player_key(|text| player::key(&text));
     app.on_activity(player::activity);
+
+    // Player extras
+    app.on_preview_at(player::preview_at);
+    app.on_ab_loop(player::ab_loop);
+    app.on_toggle_tech(player::toggle_tech);
+    app.on_mark_segment(|kind, what| player::mark_segment(&kind, what));
+    app.on_generate_ai(player::generate_ai);
+    app.on_load_subtitle(|text| player::load_subtitle(&text));
+    app.on_pick_subtitle_file(player::pick_subtitle_file);
+    app.on_set_xray(player::set_xray);
+    app.on_channel_step(live::step);
+    app.on_tune(|item| live::tune(&item.id));
+
+    // Watch party
+    app.on_party_create(party::create);
+    app.on_party_join(|room| party::join(&room));
+    app.on_party_leave(party::leave);
+    app.on_party_emote(|e| party::emote(&e));
+    app.on_set_theater(|on| {
+        settings::update(|s| s.theater = on);
+        if let Some(app) = screens::app() {
+            app.set_theater(on);
+        }
+    });
+    app.on_avatar_cycle(|part| {
+        let code = if part == "random" { avatar::random() } else { avatar::cycle(&party::my_avatar(), &part) };
+        settings::update(|s| s.avatar = code);
+        party::avatar_changed();
+    });
+    app.on_set_party_name(|name| {
+        settings::update(|s| s.party_name = name.trim().chars().take(32).collect());
+        party::refresh();
+        screens::toast(&i18n::tr("Nome salvo."));
+    });
+
+    // Content extras
+    app.on_set_filter(|kind, index| screens::set_filter(&kind, index));
+    app.on_library_list_select(extras::library_list_select);
+    app.on_toggle_list(|list| extras::toggle_list(&list));
+
+    // Settings extras
+    app.on_set_language(extras::set_language);
+    app.on_set_theme(extras::set_theme);
+    app.on_load_theme_link(|url| extras::load_theme_link(&url));
+    app.on_set_seek_step(|step| {
+        let step = step.clamp(1, 30);
+        settings::update(|s| s.seek_step = step as u32);
+        if let Some(app) = screens::app() {
+            app.set_seek_step(step);
+        }
+    });
+    app.on_set_auto_fallback(|on| settings::update(|s| s.auto_fallback = on));
+    app.on_set_tone_mapping(extras::set_tone_mapping);
+    app.on_set_hdr_passthrough(extras::set_hdr_passthrough);
+    app.on_refresh_compat(extras::refresh_settings);
+    app.on_set_shortcut(|index, text| extras::set_shortcut(index, &text));
+    app.on_reset_shortcuts(extras::reset_shortcuts);
 }

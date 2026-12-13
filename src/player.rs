@@ -2,9 +2,11 @@
 //! magnet, a file), mpv, the torrent engine, progress back to the account,
 //! subtitles in time, tracks, the mini player and picture-in-picture.
 
+use crate::i18n::{tr, trf};
 use crate::screens::{self, app, toast};
+use crate::segments::{self, Segment};
 use crate::subtitles::{self, Candidate, Synced};
-use crate::{backend, integrations, languages, mpv::Mpv, settings, torrent, App, Track};
+use crate::{backend, frames, integrations, languages, mpv::Mpv, settings, torrent, xray, App, Track};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -59,7 +61,6 @@ struct Play {
     ended: bool,
     speed: Option<settings::SpeedSession>,
     buffering: bool,
-    intro: Option<(f64, f64)>,
     next_title: String,
     has_next: bool,
     subs: Subs,
@@ -67,6 +68,47 @@ struct Play {
     controls_until: Option<Instant>,
     tracks_checked: Option<Instant>,
     track_list: String,
+    /// Skip segments (ms): from the core's intro, this PC's marks and the services.
+    segments: Vec<Segment>,
+    core_segments: Vec<Segment>,
+    remote_segments: Vec<Segment>,
+    mark_starts: HashMap<String, f64>,
+    segments_started: bool,
+    /// The details page source playing, and the ones that failed before it.
+    source_at: Option<(usize, usize)>,
+    tried: Vec<(usize, usize)>,
+    /// The title (for per-title languages, X-Ray, AI subtitles).
+    meta: Meta,
+    prefs_applied: bool,
+    ai_status: String,
+    tech_checked: Option<Instant>,
+    strip_until: Option<Instant>,
+    strip_center: f64,
+    preview_at: Option<f64>,
+    frames_started: bool,
+    xray: XrayState,
+    live: bool,
+}
+
+#[derive(Default, Clone)]
+struct Meta {
+    id: String,
+    kind: String,
+    name: String,
+    genres: Vec<String>,
+    billing: Vec<String>,
+}
+
+#[derive(Default)]
+struct XrayState {
+    cast: Vec<xray::Member>,
+    loading: bool,
+    loaded: bool,
+    /// Second of the video whose faces were asked for, and the answer.
+    asked: Option<u64>,
+    scene: Vec<usize>,
+    paused_since: Option<Instant>,
+    animation: bool,
 }
 
 thread_local! {
@@ -152,6 +194,8 @@ pub fn create() -> Result<Rc<Mpv>, String> {
         ("glsl-shaders", &anime4k_shaders(&config.anime4k)),
         ("gpu-shader-cache", "yes"),
         ("gpu-shader-cache-dir", &shader_cache.to_string_lossy()),
+        ("tone-mapping", &config.tone_mapping),
+        ("target-colorspace-hint", if config.hdr_passthrough { "yes" } else { "no" }),
     ])?;
     let mpv = Rc::new(mpv);
     MPV.with(|m| *m.borrow_mut() = Some(mpv.clone()));
@@ -161,6 +205,18 @@ pub fn create() -> Result<Rc<Mpv>, String> {
 pub fn set_anime4k(mode: &str) {
     if let Some(mpv) = mpv() {
         mpv.set_string("glsl-shaders", &anime4k_shaders(mode));
+    }
+}
+
+pub fn set_tone_mapping(mode: &str) {
+    if let Some(mpv) = mpv() {
+        mpv.set_string("tone-mapping", mode);
+    }
+}
+
+pub fn set_hdr_passthrough(on: bool) {
+    if let Some(mpv) = mpv() {
+        mpv.set_string("target-colorspace-hint", if on { "yes" } else { "no" });
     }
 }
 
@@ -174,12 +230,51 @@ pub fn set_hardware_decoding(on: bool) {
 
 /// Plays the details page's source at (group, index).
 pub fn play_source(group: usize, index: usize) {
+    play_source_after(group, index, vec![]);
+}
+
+fn play_source_after(group: usize, index: usize, tried: Vec<(usize, usize)>) {
     let video = backend::view("meta_details")["selectedVideoId"].as_str().map(str::to_owned);
     if let Err(e) = backend::play(group, index) {
-        toast(&format!("Não foi possível tocar: {e}"));
+        toast(&trf("Não foi possível tocar: {}", &[&e]));
         return;
     }
+    crate::live::leave_channels();
     begin_core(video);
+    p(|p| {
+        p.source_at = Some((group, index));
+        p.tried = tried;
+    });
+}
+
+/// A source failed: the next one in the same language, when allowed (Settings).
+fn fail(message: &str) {
+    let (source, mut tried, from_core) = p(|p| (p.source_at, p.tried.clone(), p.from_core));
+    if let (Some(failed), true, true) = (source, from_core, settings::get().auto_fallback) {
+        tried.push(failed);
+        if tried.len() <= 5 {
+            if let Some((group, index)) = screens::next_source(failed, &tried) {
+                settings::log(format!("[player] source failed ({message}); trying the next one"));
+                toast(&tr("A fonte falhou; tentando a próxima no mesmo idioma…"));
+                play_source_after(group, index, tried);
+                return;
+            }
+        }
+    }
+    show_error(message);
+}
+
+/// Plays a live channel (Live TV page; CH+/CH− keep the channel row).
+pub fn play_live(what: Direct, name: String, on_air: String) {
+    let gen = open(&name, &on_air, false, None, None);
+    p(|p| p.live = true);
+    if let Some(app) = app() {
+        app.set_channel_mode(true);
+    }
+    match what {
+        Direct::Url(url) => load(gen, url, None, None),
+        Direct::Torrent(add) => start_torrent(gen, add, None, vec![], None),
+    }
 }
 
 /// Plays what the core's player has loaded (a source, the next episode).
@@ -201,7 +296,7 @@ fn begin_core(video: Option<String>) {
     match kind {
         "torrent" => {
             let Some(source) = backend::player_torrent() else {
-                toast("Torrent sem informações suficientes.");
+                toast(&crate::i18n::tr("Torrent sem informações suficientes."));
                 return;
             };
             let gen = open(&title, &detail, true, video, source.file_name.clone());
@@ -216,20 +311,21 @@ fn begin_core(video: Option<String>) {
                 p(|p| p.source = Some(shown_source.clone()));
                 load(gen, url.to_owned(), None, resume);
             }
-            None => toast("Esta fonte não tem um endereço tocável."),
+            None => toast(&crate::i18n::tr("Esta fonte não tem um endereço tocável.")),
         },
         _ => match stream["externalUrl"].as_str() {
             Some(url) => {
                 integrations::open_in_browser(url);
-                toast("Aberto no navegador.");
+                toast(&crate::i18n::tr("Aberto no navegador."));
             }
-            None => toast("Este tipo de fonte não é suportado."),
+            None => toast(&crate::i18n::tr("Este tipo de fonte não é suportado.")),
         },
     }
 }
 
 /// A magnet, a .torrent, a link or a file, outside the catalog.
 pub fn play_direct(what: Direct, title: String) {
+    crate::live::leave_channels();
     match what {
         Direct::Url(url) => {
             let gen = open(&title, "", false, None, None);
@@ -268,7 +364,7 @@ fn start_torrent(gen: u64, add: librqbit::AddTorrent<'static>, file: Option<usiz
             Err(e) => {
                 crate::settings::log(format!("[torrent] {e}"));
                 if GENERATION.load(Ordering::SeqCst) == gen {
-                    show_error(&format!("Não foi possível abrir o torrent: {e}"));
+                    fail(&trf("Não foi possível abrir o torrent: {}", &[&e]));
                 }
             }
         });
@@ -288,7 +384,7 @@ fn open(title: &str, detail: &str, from_core: bool, video: Option<String>, filen
             fullscreen,
             saved_geometry: geometry,
             from_core,
-            video_id: video,
+            video_id: video.clone(),
             filename,
             title: title.to_owned(),
             speed: Some(settings::SpeedSession::new()),
@@ -296,10 +392,26 @@ fn open(title: &str, detail: &str, from_core: bool, video: Option<String>, filen
             ..Default::default()
         };
     });
+    let meta = if from_core { current_meta() } else { Meta::default() };
+    p(|p| p.meta = meta);
+    frames::stop();
     if let Some(app) = app() {
         app.set_media_title(title.into());
         app.set_media_detail(detail.into());
         app.set_player_error("".into());
+        app.set_skip_label("".into());
+        app.set_at_credits(false);
+        app.set_loop_a(-1.0);
+        app.set_loop_b(-1.0);
+        app.set_preview_frame(slint::Image::default());
+        app.set_strip_visible(false);
+        app.set_ai_status("".into());
+        app.set_ai_available(false);
+        app.set_xray_visible(false);
+        app.set_xray_people(ModelRc::new(VecModel::from(vec![])));
+        app.set_channel_mode(crate::live::in_channel_mode() && !from_core);
+        app.set_can_mark(video.as_deref().and_then(segments::parse_episode).is_some());
+        app.set_seek_step(settings::get().seek_step.clamp(1, 30) as i32);
         app.set_loading(true);
         app.set_loading_detail("".into());
         app.set_position(0.0);
@@ -333,6 +445,8 @@ fn load(gen: u64, url: String, torrent: Option<usize>, resume: Option<u64>) {
     mpv.set_string("start", &resume.map(|ms| format!("{:.1}", ms as f64 / 1000.0)).unwrap_or_else(|| "none".into()));
     mpv.set_string("speed", "1");
     mpv.set_string("sub-delay", "0");
+    mpv.set_string("ab-loop-a", "no");
+    mpv.set_string("ab-loop-b", "no");
     mpv.set_flag("pause", false);
     mpv.command(&["loadfile", &url, "replace"]);
     p(|p| {
@@ -340,7 +454,7 @@ fn load(gen: u64, url: String, torrent: Option<usize>, resume: Option<u64>) {
         p.torrent = torrent.or(p.torrent);
         p.load_started = Some(Instant::now());
     });
-    set_loading_detail(if torrent.is_some() { "Baixando o começo do vídeo…" } else { "" });
+    set_loading_detail(&if torrent.is_some() { tr("Baixando o começo do vídeo…") } else { tr("Conectando ao servidor do vídeo…") });
 }
 
 fn set_loading_detail(text: &str) {
@@ -368,7 +482,14 @@ pub fn on_player_state() {
     }
     let next_title = view["nextVideo"]["title"].as_str().unwrap_or("").to_owned();
     let has_next = view["hasNextStream"].as_bool().unwrap_or(false) && view["nextVideo"].is_object();
-    let intro = view["introOutro"]["intro"].as_object().and_then(|i| Some((i.get("from")?.as_f64()? / 1000.0, i.get("to")?.as_f64()? / 1000.0)));
+    let mut core_segments = Vec::new();
+    for (key, kind) in [("intro", "intro"), ("outro", "outro")] {
+        if let Some(i) = view["introOutro"][key].as_object() {
+            if let (Some(from), Some(to)) = (i.get("from").and_then(Value::as_f64), i.get("to").and_then(Value::as_f64)) {
+                core_segments.push(Segment { kind: kind.into(), start: from, end: to });
+            }
+        }
+    }
     let candidates: Vec<Candidate> = view["subtitles"]
         .as_array()
         .into_iter()
@@ -385,7 +506,7 @@ pub fn on_player_state() {
     let shared = p(|p| {
         p.next_title = next_title.clone();
         p.has_next = has_next;
-        p.intro = intro;
+        p.core_segments = core_segments;
         p.subs.candidates.clone()
     });
     *shared.lock().unwrap() = candidates;
@@ -400,7 +521,7 @@ pub fn play_next() {
     report_progress(true);
     match backend::play_next() {
         Ok(()) => begin_core(next),
-        Err(e) => toast(&format!("Sem próximo episódio: {e}")),
+        Err(e) => toast(&trf("Sem próximo episódio: {}", &[&e])),
     }
 }
 
@@ -455,7 +576,8 @@ pub fn tick() {
     // mpv went back to idle without ever opening the file: it failed.
     if idle && !loaded && !was_loaded && load_started.map(|t| t.elapsed() > Duration::from_millis(1500)).unwrap_or(false) && !url.is_empty() {
         p(|p| p.load_started = None);
-        show_error("Não foi possível abrir este vídeo. Tente outra fonte.");
+        fail(&tr("Não foi possível abrir este vídeo. Tente outra fonte."));
+        return;
     }
 
     // What arrives, for the internet speed and the loading message.
@@ -465,16 +587,24 @@ pub fn tick() {
             p(|p| p.torrent = None);
             crate::runtime().spawn(torrent::stop(id));
             mpv.command(&["stop"]);
-            show_error(&reason);
+            fail(&reason);
             return;
         }
         if let Some((bytes_per_second, peers)) = torrent::stats(id) {
             p(|p| p.speed.as_mut().map(|s| s.record(bytes_per_second)));
             if !loaded || for_cache {
-                set_loading_detail(&format!("{peers} pares · {:.1} MB/s", bytes_per_second / 1e6));
+                set_loading_detail(&trf("{} pares · {} MB/s", &[&peers.to_string(), &format!("{:.1}", bytes_per_second / 1e6)]));
             }
         }
-    } else if loaded {
+    } else if !loaded || for_cache {
+        // A link: what has arrived so far.
+        let speed = mpv.get_f64("cache-speed").unwrap_or(0.0);
+        let cached = mpv.get_f64("demuxer-cache-duration").unwrap_or(0.0);
+        if speed > 0.0 {
+            set_loading_detail(&trf("Recebendo {} MB/s · {} s prontos", &[&format!("{:.1}", speed / 1e6), &format!("{cached:.0}")]));
+        }
+    }
+    if loaded && torrent.is_none() {
         if let Some(speed) = mpv.get_f64("cache-speed") {
             p(|p| p.speed.as_mut().map(|s| s.record(speed)));
         }
@@ -511,9 +641,49 @@ pub fn tick() {
         }
     }
 
-    // Intro skip
-    let intro = p(|p| p.intro);
-    app.set_skip_intro(intro.map(|(from, to)| position >= from && position < to - 1.0).unwrap_or(false));
+    // Recap, intro and credits
+    let (list, has_next) = p(|p| {
+        let local = p.video_id.as_deref().map(segments::local_marks).unwrap_or_default();
+        p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments]);
+        (p.segments.clone(), p.has_next)
+    });
+    match segments::offer_at(&list, position * 1000.0, has_next) {
+        Some(segments::Offer::Skip { kind, .. }) => {
+            app.set_skip_intro(true);
+            app.set_skip_label(tr(match kind.as_str() {
+                "recap" => "Pular resumo",
+                "outro" => "Pular créditos",
+                _ => "Pular abertura",
+            }).into());
+            app.set_at_credits(false);
+        }
+        Some(segments::Offer::Next) => {
+            app.set_skip_intro(false);
+            app.set_at_credits(true);
+        }
+        None => {
+            app.set_skip_intro(false);
+            app.set_at_credits(false);
+        }
+    }
+    if loaded && !p(|p| std::mem::replace(&mut p.segments_started, true)) {
+        start_segments(duration * 1000.0);
+    }
+    if loaded && !p(|p| std::mem::replace(&mut p.frames_started, true)) {
+        start_frames(duration);
+    }
+    if p(|p| p.strip_until.is_some_and(|t| Instant::now() > t)) {
+        p(|p| p.strip_until = None);
+        app.set_strip_visible(false);
+    }
+    if app.get_tech_visible() && p(|p| p.tech_checked.is_none_or(|t| t.elapsed() > Duration::from_secs(1))) {
+        p(|p| p.tech_checked = Some(Instant::now()));
+        app.set_tech_info(tech_info(&mpv).into());
+    }
+    crate::party::tick();
+    if loaded {
+        xray_tick(paused, position);
+    }
 
     // A clip far shorter than the title (a debrid service's "not ready yet"
     // notice) is not the video: no next episode after it, and the source is
@@ -527,7 +697,7 @@ pub fn tick() {
             settings::log(format!("[player] {duration:.0} s clip for a {:.0} s title: a service notice", expected.unwrap_or(0.0)));
             p(|p| p.has_next = false);
             mpv.command(&["stop"]);
-            show_error("Esta fonte ainda não está pronta no serviço de debrid (veio só um aviso em vídeo). Escolha outra fonte.");
+            fail(&tr("Esta fonte ainda não está pronta no serviço de debrid (veio só um aviso em vídeo). Escolha outra fonte."));
             return;
         }
     }
@@ -539,6 +709,10 @@ pub fn tick() {
     if p(|p| p.tracks_checked.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true)) {
         p(|p| p.tracks_checked = Some(Instant::now()));
         refresh_tracks();
+        if loaded && !p(|p| p.prefs_applied) && !p(|p| p.track_list.is_empty()) {
+            p(|p| p.prefs_applied = true);
+            apply_audio_pref();
+        }
     }
 }
 
@@ -566,9 +740,238 @@ pub fn seek(to: f32) {
 
 pub fn skip(by: f32) {
     if let Some(mpv) = mpv() {
+        let target = (mpv.get_f64("time-pos").unwrap_or(0.0) + by as f64).max(0.0);
         mpv.command(&["seek", &by.to_string(), "relative"]);
+        show_strip(target);
     }
     activity();
+}
+
+fn seek_step() -> f32 {
+    settings::get().seek_step.clamp(1, 30) as f32
+}
+
+// ---- Scene frames ----
+
+fn start_frames(duration: f64) {
+    let (url, gen, key) = p(|p| (p.url.clone(), GENERATION.load(Ordering::SeqCst), p.video_id.clone().unwrap_or_else(|| p.title.clone())));
+    if url.is_empty() || p(|p| p.live) {
+        return;
+    }
+    let key: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    frames::start(gen, url.clone(), crate::companion::media_url(&url), duration, if key.is_empty() { gen.to_string() } else { key });
+    if let Some(app) = app() {
+        app.set_previews(true);
+        app.set_ai_available(crate::companion::url().is_some() && crate::companion::media_url(&url).is_some());
+    }
+}
+
+/// The pointer is over the seek bar at `seconds`.
+pub fn preview_at(seconds: f32) {
+    p(|p| p.preview_at = Some(seconds as f64));
+    if let Some(app) = app() {
+        app.set_preview_frame(frames::at(seconds as f64).map(slint::Image::from_rgba8).unwrap_or_default());
+    }
+}
+
+/// Scenes around a time being sought by keys or buttons.
+fn show_strip(center: f64) {
+    if !p(|p| p.frames_started) || p(|p| p.live) {
+        return;
+    }
+    p(|p| {
+        p.strip_until = Some(Instant::now() + Duration::from_millis(1800));
+        p.strip_center = center;
+    });
+    fill_strip();
+}
+
+fn fill_strip() {
+    let Some(app) = app() else { return };
+    let (center, until) = p(|p| (p.strip_center, p.strip_until));
+    if until.is_none() {
+        return;
+    }
+    let duration = app.get_duration() as f64;
+    let step = frames::BUCKET;
+    let list: Vec<crate::Frame> = (-2..=2)
+        .map(|i| (center + i as f64 * step, i == 0))
+        .filter(|(t, _)| *t >= 0.0 && (duration <= 0.0 || *t <= duration))
+        .map(|(t, current)| crate::Frame { image: frames::at(t).map(slint::Image::from_rgba8).unwrap_or_default(), time: t as f32, current })
+        .collect();
+    app.set_strip(ModelRc::new(VecModel::from(list)));
+    app.set_strip_visible(true);
+}
+
+/// New frames came (from the sheets or the hidden player).
+pub fn frames_arrived() {
+    if let Some(at) = p(|p| p.preview_at) {
+        if let Some(app) = app() {
+            if let Some(frame) = frames::at(at) {
+                app.set_preview_frame(slint::Image::from_rgba8(frame));
+            }
+        }
+    }
+    fill_strip();
+}
+
+// ---- Recap, intro and credits ----
+
+fn start_segments(duration_ms: f64) {
+    let Some(episode) = p(|p| p.video_id.clone()).filter(|v| segments::parse_episode(v).is_some()) else { return };
+    let gen = GENERATION.load(Ordering::SeqCst);
+    let media = p(|p| crate::companion::media_url(&p.url));
+    crate::runtime().spawn(segments::remote(episode, duration_ms, media, move |found, _detection| {
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::SeqCst) == gen {
+                p(|p| p.remote_segments = found);
+                refresh_marks();
+            }
+        });
+    }));
+    refresh_marks();
+}
+
+fn segment_label(kind: &str) -> String {
+    tr(match kind {
+        "recap" => "Resumo",
+        "intro" => "Abertura",
+        _ => "Créditos",
+    })
+}
+
+fn refresh_marks() {
+    let Some(app) = app() else { return };
+    let (list, starts) = p(|p| (p.segments.clone(), p.mark_starts.clone()));
+    let marks: Vec<crate::SkipMark> = segments::TYPES
+        .iter()
+        .map(|kind| {
+            let found = list.iter().find(|s| s.kind == *kind);
+            let range = match (found, starts.get(*kind)) {
+                (_, Some(start)) => trf("início em {}, falta o fim", &[&crate::clock((*start / 1000.0) as f32)]),
+                (Some(s), None) => format!("{} – {}", crate::clock((s.start / 1000.0) as f32), crate::clock((s.end / 1000.0) as f32)),
+                (None, None) => tr("não marcado"),
+            };
+            crate::SkipMark { kind: (*kind).into(), label: segment_label(kind).into(), range: range.into(), set: found.is_some() }
+        })
+        .collect();
+    app.set_skip_marks(ModelRc::new(VecModel::from(marks)));
+}
+
+/// "Start here", "end here" or "remove" for a segment of this episode.
+pub fn mark_segment(kind: &str, what: i32) {
+    let Some(episode) = p(|p| p.video_id.clone()).filter(|v| segments::parse_episode(v).is_some()) else { return };
+    let now = mpv().and_then(|m| m.get_f64("time-pos")).unwrap_or(0.0) * 1000.0;
+    match what {
+        0 => {
+            p(|p| p.mark_starts.insert(kind.to_owned(), now));
+        }
+        1 => {
+            let start = p(|p| p.mark_starts.remove(kind)).or_else(|| p(|p| p.segments.iter().find(|s| s.kind == kind).map(|s| s.start)));
+            match start {
+                Some(start) if now > start + 1000.0 => {
+                    segments::save_mark(&episode, kind, Some((start, now)));
+                    toast(&trf("{} marcado.", &[&segment_label(kind)]));
+                }
+                _ => toast(&tr("Marque o início antes do fim.")),
+            }
+        }
+        _ => {
+            p(|p| {
+                p.mark_starts.remove(kind);
+                p.remote_segments.retain(|s| s.kind != kind);
+                p.core_segments.retain(|s| s.kind != kind);
+            });
+            segments::save_mark(&episode, kind, None);
+        }
+    }
+    let local = segments::local_marks(&episode);
+    p(|p| p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments]));
+    refresh_marks();
+}
+
+// ---- Repeat A-B ----
+
+pub fn ab_loop(what: i32) {
+    let (Some(mpv), Some(app)) = (mpv(), app()) else { return };
+    let now = mpv.get_f64("time-pos").unwrap_or(0.0);
+    match what {
+        0 => {
+            mpv.set_string("ab-loop-a", &format!("{now:.3}"));
+            mpv.set_string("ab-loop-b", "no");
+            app.set_loop_a(now as f32);
+            app.set_loop_b(-1.0);
+        }
+        1 if app.get_loop_a() >= 0.0 && now > app.get_loop_a() as f64 + 0.5 => {
+            mpv.set_string("ab-loop-b", &format!("{now:.3}"));
+            app.set_loop_b(now as f32);
+            mpv.command(&["seek", &format!("{:.3}", app.get_loop_a()), "absolute"]);
+        }
+        1 => toast(&tr("O ponto B precisa vir depois do A.")),
+        _ => {
+            mpv.set_string("ab-loop-a", "no");
+            mpv.set_string("ab-loop-b", "no");
+            app.set_loop_a(-1.0);
+            app.set_loop_b(-1.0);
+        }
+    }
+}
+
+// ---- Technical information ----
+
+pub fn toggle_tech() {
+    let Some(app) = app() else { return };
+    let on = !app.get_tech_visible();
+    app.set_tech_visible(on);
+    if let (true, Some(mpv)) = (on, mpv()) {
+        app.set_tech_info(tech_info(&mpv).into());
+    }
+}
+
+fn tech_info(mpv: &Mpv) -> String {
+    let s = |name: &str| mpv.get_string(name).filter(|v| !v.is_empty()).unwrap_or_else(|| "—".into());
+    let f = |name: &str| mpv.get_f64(name).unwrap_or(0.0);
+    let mut lines = vec![
+        format!("{}: {}×{} {} · {:.3} fps", tr("Vídeo"), s("video-params/w"), s("video-params/h"), s("video-codec").split(' ').next().unwrap_or(""), f("container-fps")),
+        format!("{}: {} · {} · {}", tr("Cor"), s("video-params/pixelformat"), s("video-params/primaries"), s("video-params/gamma")),
+    ];
+    let gamma = s("video-params/gamma");
+    if gamma == "pq" || gamma == "hlg" {
+        lines.push(format!("HDR ({}) · {}: {}", gamma.to_uppercase(), tr("pico"), s("video-params/max-luma")));
+    }
+    lines.push(format!("{}: {} ({})", tr("Decodificação"), s("hwdec-current"), s("hwdec")));
+    lines.push(format!("{}: {} · {} {} · {} kHz", tr("Áudio"), s("audio-codec-name"), s("audio-params/channel-count"), tr("canais"), f("audio-params/samplerate") as i64 / 1000));
+    lines.push(format!("{}: {} · {}: {}", tr("Quadros perdidos"), mpv.get_i64("frame-drop-count").unwrap_or(0), tr("atrasados"), mpv.get_i64("decoder-frame-drop-count").unwrap_or(0)));
+    lines.push(format!("{}: {:.0} s · {:.1} MB/s", tr("Cache"), f("demuxer-cache-duration"), f("cache-speed") / 1e6));
+    if let Some(bitrate) = mpv.get_f64("video-bitrate") {
+        lines.push(format!("{}: {:.1} Mb/s", tr("Taxa do vídeo"), bitrate / 1e6));
+    }
+    if let Some((speed, peers)) = p(|p| p.torrent).and_then(torrent::stats) {
+        lines.push(format!("Torrent: {peers} {} · {:.1} MB/s", tr("pares"), speed / 1e6));
+    }
+    lines.push(format!("{}: {}", tr("Saída"), s("current-vo")));
+    lines.join("\n")
+}
+
+/// Compatibility of this PC (Settings): mpv, decoding, HDR.
+pub fn compat_info() -> String {
+    let Some(mpv) = mpv() else { return tr("O player não está carregado.") };
+    let s = |name: &str| mpv.get_string(name).filter(|v| !v.is_empty()).unwrap_or_else(|| "—".into());
+    let codecs = s("hwdec-interop");
+    let mut lines = vec![
+        format!("mpv: {}", s("mpv-version")),
+        format!("FFmpeg: {}", s("ffmpeg-version")),
+        format!("{}: {}", tr("Decodificação por hardware"), s("hwdec")),
+        format!("{}: {}", tr("Interoperabilidade da GPU"), codecs),
+        format!("{}: {}", tr("Mapeamento de tons"), s("tone-mapping")),
+        format!("{}: {}", tr("HDR direto para a tela"), s("target-colorspace-hint")),
+    ];
+    let displays = s("display-names");
+    if displays != "—" {
+        lines.push(format!("{}: {}", tr("Telas"), displays));
+    }
+    lines.push(tr("Vídeos HDR (PQ/HLG) são convertidos para a tela comum com o mapeamento escolhido; com o Windows em HDR e a opção ligada, vão direto."));
+    lines.join("\n")
 }
 
 pub fn set_volume(volume: f32) {
@@ -586,6 +989,7 @@ pub fn toggle_mute() {
 }
 
 pub fn set_speed(speed: f32) {
+    let speed = speed.clamp(0.25, 3.0);
     if let Some(mpv) = mpv() {
         mpv.set_string("speed", &speed.to_string());
     }
@@ -595,9 +999,12 @@ pub fn set_speed(speed: f32) {
     }
 }
 
+/// The skip button: past the recap and/or intro (or the credits).
 pub fn skip_intro() {
-    if let Some((_, to)) = p(|p| p.intro) {
-        seek(to as f32);
+    let position = mpv().and_then(|m| m.get_f64("time-pos")).unwrap_or(0.0) * 1000.0;
+    let list = p(|p| p.segments.clone());
+    if let Some(segments::Offer::Skip { to, .. }) = segments::offer_at(&list, position, false) {
+        seek((to / 1000.0) as f32);
     }
 }
 
@@ -609,34 +1016,9 @@ pub fn frame_step(back: bool) {
 
 pub fn key(text: &str) {
     use slint::platform::Key;
-    let Some(c) = text.chars().next() else { return };
-    let is = |k: Key| c == char::from(k);
+    let is = |k: Key| text == char::from(k).to_string();
     let app = app();
-    if c == ' ' || c == 'k' {
-        toggle_pause();
-    } else if is(Key::LeftArrow) {
-        skip(-10.0);
-    } else if is(Key::RightArrow) {
-        skip(10.0);
-    } else if is(Key::UpArrow) {
-        let v = app.as_ref().map(|a| a.get_volume()).unwrap_or(100.0);
-        set_volume(v + 5.0);
-    } else if is(Key::DownArrow) {
-        let v = app.as_ref().map(|a| a.get_volume()).unwrap_or(100.0);
-        set_volume(v - 5.0);
-    } else if c == 'f' || c == 'F' {
-        toggle_fullscreen();
-    } else if c == 'm' || c == 'M' {
-        toggle_mute();
-    } else if c == ',' {
-        frame_step(true);
-    } else if c == '.' {
-        frame_step(false);
-    } else if c == 'n' || c == 'N' {
-        if p(|p| p.has_next) {
-            play_next();
-        }
-    } else if is(Key::Escape) {
+    if is(Key::Escape) {
         if p(|p| p.fullscreen) {
             toggle_fullscreen();
         } else if p(|p| p.pip) {
@@ -646,8 +1028,53 @@ pub fn key(text: &str) {
         } else {
             minimize();
         }
-    } else if is(Key::Backspace) {
+        return;
+    }
+    if is(Key::Backspace) {
         close();
+        return;
+    }
+    // "k" also pauses, as in most players, unless taken by another action.
+    let action = crate::shortcuts::action_for(text).or_else(|| (text == "k" || text == "K").then_some("play_pause"));
+    let Some(action) = action else { return };
+    let volume = app.as_ref().map(|a| a.get_volume()).unwrap_or(100.0);
+    let menu = |n: i32| {
+        if let Some(app) = app.as_ref() {
+            app.set_menu(if app.get_menu() == n { 0 } else { n });
+        }
+    };
+    let speed = app.as_ref().map(|a| a.get_speed_value()).unwrap_or(1.0);
+    const SPEEDS: [f32; 10] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
+    match action {
+        "play_pause" => toggle_pause(),
+        "back" if p(|p| p.live) => {}
+        "forward" if p(|p| p.live) => {}
+        "back" => skip(-seek_step()),
+        "forward" => skip(seek_step()),
+        "volume_up" => set_volume(volume + 5.0),
+        "volume_down" => set_volume(volume - 5.0),
+        "mute" => toggle_mute(),
+        "fullscreen" => toggle_fullscreen(),
+        "frame_back" => frame_step(true),
+        "frame_forward" => frame_step(false),
+        "next" => {
+            if p(|p| p.has_next) {
+                play_next();
+            }
+        }
+        "skip" => skip_intro(),
+        "subtitles" => menu(2),
+        "audio" => menu(1),
+        "speed_down" => set_speed(SPEEDS.iter().rev().copied().find(|s| *s < speed - 0.01).unwrap_or(0.25)),
+        "speed_up" => set_speed(SPEEDS.iter().copied().find(|s| *s > speed + 0.01).unwrap_or(3.0)),
+        "ab_loop" => {
+            let (a, b) = app.as_ref().map(|a| (a.get_loop_a(), a.get_loop_b())).unwrap_or((-1.0, -1.0));
+            ab_loop(if a < 0.0 { 0 } else if b < 0.0 { 1 } else { 2 });
+        }
+        "tech" => toggle_tech(),
+        "channel_up" => crate::live::step(1),
+        "channel_down" => crate::live::step(-1),
+        _ => {}
     }
 }
 
@@ -694,6 +1121,9 @@ pub fn close() {
         p.active = false;
         p.mini = false;
     });
+    frames::stop();
+    crate::party::leave();
+    crate::live::leave_channels();
     integrations::discord_clear();
     if let Some(app) = app() {
         app.set_playing(false);
@@ -807,9 +1237,9 @@ fn refresh_tracks() {
                 (false, false) => format!("{} — {title}", languages::name(lang)),
                 (false, true) => languages::name(lang),
                 (true, false) => title.to_owned(),
-                _ => format!("Faixa {}", t["id"]),
+                _ => trf("Faixa {}", &[&t["id"].to_string()]),
             };
-            let channels = t["demux-channel-count"].as_i64().map(|c| format!(" · {c} canais")).unwrap_or_default();
+            let channels = t["demux-channel-count"].as_i64().map(|c| format!(" · {c} {}", tr("canais"))).unwrap_or_default();
             Track {
                 id: t["id"].to_string().into(),
                 label: label.into(),
@@ -825,6 +1255,10 @@ fn refresh_tracks() {
 pub fn select_audio(id: &str) {
     if let Some(mpv) = mpv() {
         mpv.set_string("aid", id);
+        let tracks: Vec<Value> = serde_json::from_str(&mpv.get_string("track-list").unwrap_or_default()).unwrap_or_default();
+        if let Some(lang) = tracks.iter().find(|t| t["type"] == "audio" && t["id"].to_string() == id).and_then(|t| t["lang"].as_str()) {
+            save_pref("audio", &languages::key(lang));
+        }
     }
     p(|p| p.track_list.clear());
     refresh_tracks();
@@ -868,11 +1302,11 @@ fn rebuild_subtitle_menu() {
     }
     let preferred = preferred_language();
     counts.sort_by_key(|(k, _)| (if *k == preferred { 0 } else if k == "eng" { 1 } else { 2 }, languages::name(k)));
-    let mut langs = vec![Track { id: "off".into(), label: "Desligadas".into(), detail: "".into(), selected: lang == "off" || current_sid().is_none() && lang.is_empty() }];
+    let mut langs = vec![Track { id: "off".into(), label: tr("Desligadas").into(), detail: "".into(), selected: lang == "off" || current_sid().is_none() && lang.is_empty() }];
     langs.extend(counts.iter().map(|(k, n)| Track {
         id: k.clone().into(),
         label: languages::name(k).into(),
-        detail: format!("{n} opç{}", if *n == 1 { "ão" } else { "ões" }).into(),
+        detail: trf("{} opção(ões)", &[&n.to_string()]).into(),
         selected: *k == lang,
     }));
     app.set_subtitle_languages(ModelRc::new(VecModel::from(langs)));
@@ -885,7 +1319,7 @@ fn rebuild_subtitle_menu() {
         tracks.push(Track {
             selected: chosen == id,
             label: format!("{} {}", languages::name(&s.lang), i + 1).into(),
-            detail: format!("{} · em sincronia com a fala", s.origin).into(),
+            detail: format!("{} · {}", s.origin, tr("em sincronia com a fala")).into(),
             id: id.into(),
         });
     }
@@ -894,14 +1328,14 @@ fn rebuild_subtitle_menu() {
         tracks.push(Track {
             selected: current_sid() == Some(*sid),
             label: if title.is_empty() { languages::name(l) } else { title.clone() }.into(),
-            detail: "No arquivo do vídeo".into(),
+            detail: tr("No arquivo do vídeo").into(),
             id: id.into(),
         });
     }
     if no_speech {
         for c in unsynced.iter().filter(|c| languages::key(&c.lang) == lang).take(20) {
             let id = format!("u:{}", c.url);
-            tracks.push(Track { selected: chosen == id, label: languages::name(&c.lang).into(), detail: format!("{} · sem ajuste automático", c.origin).into(), id: id.into() });
+            tracks.push(Track { selected: chosen == id, label: languages::name(&c.lang).into(), detail: format!("{} · {}", c.origin, tr("sem ajuste automático")).into(), id: id.into() });
         }
     }
     app.set_subtitle_tracks(ModelRc::new(VecModel::from(tracks)));
@@ -912,11 +1346,16 @@ fn rebuild_subtitle_menu() {
 }
 
 fn preferred_language() -> String {
+    let title = p(|p| p.meta.id.clone());
+    if let Some(pref) = settings::get().track_prefs.get(&title).map(|t| t.subtitles.clone()).filter(|l| !l.is_empty()) {
+        return pref;
+    }
     let ctx = backend::view("ctx");
     languages::preferred(ctx["settings"]["subtitlesLanguage"].as_str().or(ctx["settingsAll"]["subtitlesLanguage"].as_str()))
 }
 
 pub fn select_subtitle_language(lang: &str) {
+    save_pref("subtitles", lang);
     if lang == "off" {
         if let Some(mpv) = mpv() {
             mpv.set_string("sid", "no");
@@ -1001,7 +1440,7 @@ fn start_subtitles(duration_ms: i64) {
     let audio = mpv().and_then(|m| m.get_i64("aid"));
     let service = settings::get().subgen_url;
     let dir = subtitle_dir().join(gen.to_string());
-    on_subtitles(SubUpdate::Status("Alinhando as legendas à fala do vídeo…".into()));
+    on_subtitles(SubUpdate::Status(tr("Alinhando as legendas à fala do vídeo…")));
     crate::runtime().spawn(async move {
         let stale = || GENERATION.load(Ordering::SeqCst) != gen;
         // A torrent playing here is read fastest by the app itself: Subgen
@@ -1051,16 +1490,16 @@ fn on_subtitles(update: SubUpdate) {
         SubUpdate::NoSpeech(candidates) => p(|p| {
             p.subs.no_speech = true;
             p.subs.unsynced = candidates;
-            p.subs.status = "Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar).".into();
+            p.subs.status = tr("Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar).");
         }),
         SubUpdate::Synced(synced, done) => {
             let count = synced.len();
             p(|p| {
                 p.subs.synced = synced;
                 p.subs.status = match (count, done) {
-                    (0, true) => "Nenhuma legenda dos addons encaixou neste vídeo.".into(),
-                    (0, false) => "Alinhando as legendas à fala do vídeo…".into(),
-                    (n, _) => format!("{n} legenda{} em sincronia com a fala.", if n == 1 { "" } else { "s" }),
+                    (0, true) => tr("Nenhuma legenda dos addons encaixou neste vídeo."),
+                    (0, false) => tr("Alinhando as legendas à fala do vídeo…"),
+                    (n, _) => trf("{} legenda(s) em sincronia com a fala.", &[&n.to_string()]),
                 };
             });
             // The best one in the account's language, unless the user picked.
@@ -1092,7 +1531,7 @@ pub fn external(group: usize, index: usize) {
     match stream["kind"].as_str().unwrap_or("") {
         "torrent" => {
             let Some(source) = backend::torrent_at(group, index) else { return };
-            toast("Preparando o torrent para o VLC…");
+            toast(&crate::i18n::tr("Preparando o torrent para o VLC…"));
             crate::runtime().spawn(async move {
                 let result = torrent::play(torrent::magnet(&source.info_hash, &source.trackers), source.file_idx.map(|i| i as usize), source.trackers).await;
                 let _ = slint::invoke_from_event_loop(move || match result {
@@ -1111,9 +1550,322 @@ pub fn external(group: usize, index: usize) {
                     toast(&e);
                 }
             }
-            None => toast("Esta fonte não tem um endereço para o VLC."),
+            None => toast(&crate::i18n::tr("Esta fonte não tem um endereço para o VLC.")),
         },
     }
+}
+
+// ---- Per-title languages ----
+
+/// Remembers the audio or subtitle language chosen for this title (a series' episodes share it).
+fn save_pref(kind: &str, lang: &str) {
+    let title = p(|p| p.meta.id.clone());
+    if title.is_empty() || lang.is_empty() {
+        return;
+    }
+    settings::update(|s| {
+        let entry = s.track_prefs.entry(title).or_default();
+        if kind == "audio" {
+            entry.audio = lang.to_owned();
+        } else {
+            entry.subtitles = lang.to_owned();
+        }
+    });
+}
+
+/// The audio language chosen before for this title, when the file has it.
+fn apply_audio_pref() {
+    let title = p(|p| p.meta.id.clone());
+    let Some(wanted) = settings::get().track_prefs.get(&title).map(|t| t.audio.clone()).filter(|a| !a.is_empty()) else { return };
+    let Some(mpv) = mpv() else { return };
+    let tracks: Vec<Value> = serde_json::from_str(&mpv.get_string("track-list").unwrap_or_default()).unwrap_or_default();
+    let current = tracks.iter().find(|t| t["type"] == "audio" && t["selected"].as_bool() == Some(true)).and_then(|t| t["lang"].as_str()).map(languages::key);
+    if current.as_deref() == Some(wanted.as_str()) {
+        return;
+    }
+    if let Some(id) = tracks.iter().find(|t| t["type"] == "audio" && t["lang"].as_str().map(languages::key).as_deref() == Some(wanted.as_str())).and_then(|t| t["id"].as_i64()) {
+        mpv.set_string("aid", &id.to_string());
+        p(|p| p.track_list.clear());
+    }
+}
+
+/// The title the details page has open (the player's, when it came from there).
+fn current_meta() -> Meta {
+    let (kind, id, name, genres, cast) = screens::detail_meta();
+    Meta { id, kind, name, genres, billing: cast }
+}
+
+/// What the watch party room is watching (to tell members apart).
+pub fn media_key() -> String {
+    p(|p| p.video_id.clone().unwrap_or_else(|| p.title.clone()))
+}
+
+// ---- Subtitles from a file or a link ----
+
+/// A subtitle from a link or a file path, added and shown.
+pub fn load_subtitle(text: &str) {
+    let text = text.trim().trim_matches('"');
+    if text.is_empty() {
+        return;
+    }
+    let Some(mpv) = mpv() else { return };
+    let is_link = text.starts_with("http://") || text.starts_with("https://");
+    if !is_link && !std::path::Path::new(text).is_file() {
+        toast(&tr("Arquivo de legenda não encontrado."));
+        return;
+    }
+    mpv.command(&["sub-add", text, "select"]);
+    let id = format!("u:{text}");
+    p(|p| {
+        p.subs.chosen = id;
+        p.subs.user_chose = true;
+        p.track_list.clear();
+    });
+    refresh_tracks();
+    toast(&tr("Legenda carregada."));
+}
+
+/// The system's file dialog (Windows and macOS; on Linux, paste the path or drag the file).
+pub fn pick_subtitle_file() {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let picked = rfd::FileDialog::new().add_filter(&tr("Legendas"), &["srt", "vtt", "ass", "ssa", "sub"]).pick_file();
+        if let Some(path) = picked {
+            load_subtitle(&path.to_string_lossy());
+        }
+    }
+    #[cfg(target_os = "linux")]
+    toast(&tr("Arraste o arquivo da legenda para a janela, ou cole o caminho."));
+}
+
+/// A file dropped on the window: a subtitle while playing, a video or torrent otherwise.
+pub fn dropped(path: &std::path::Path) {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if active() && ["srt", "vtt", "ass", "ssa", "sub"].contains(&ext.as_str()) {
+        load_subtitle(&path.to_string_lossy());
+    } else if let Some(link) = integrations::parse_link(&path.to_string_lossy()) {
+        screens::open_link(link);
+    }
+}
+
+// ---- AI subtitles (companion service) ----
+
+/// Asks the companion service to transcribe and translate this video.
+pub fn generate_ai() {
+    let Some(base) = crate::companion::url() else {
+        toast(&tr("Precisa do Subgen (Ajustes) para gerar legendas."));
+        return;
+    };
+    let (url, video, filename, title) = p(|p| (p.url.clone(), p.video_id.clone(), p.filename.clone(), p.title.clone()));
+    let Some(media) = crate::companion::media_url(&url) else {
+        toast(&tr("O Subgen não consegue ler este vídeo (torrent tocando só neste PC)."));
+        return;
+    };
+    let target = match preferred_language().as_str() {
+        "por" | "pob" => "pt-BR".to_owned(),
+        "eng" => "en".to_owned(),
+        "spa" => "es".to_owned(),
+        other if other.len() == 2 => other.to_owned(),
+        _ => "pt-BR".to_owned(),
+    };
+    let gen = GENERATION.load(Ordering::SeqCst);
+    let key = video.clone().unwrap_or(title);
+    set_ai_status(&tr("Pedindo a legenda ao Subgen…"));
+    crate::runtime().spawn(async move {
+        let body = serde_json::json!({"mediaUrl": media, "key": key, "targets": [target], "stremioId": video, "filename": filename});
+        let Some(mut job) = crate::companion::post_json(&format!("{base}/jobs"), &body, 20).await else {
+            post_ai(gen, tr("O Subgen não aceitou o pedido."), vec![]);
+            return;
+        };
+        for _ in 0..720 {
+            let status = job["status"].as_str().unwrap_or("").to_owned();
+            let progress = job["progress"].as_f64().map(|p| format!(" {:.0}%", p * if p <= 1.0 { 100.0 } else { 1.0 })).unwrap_or_default();
+            let subtitles: Vec<(String, String)> = job["subtitles"].as_array().into_iter().flatten().filter_map(|s| Some((s["lang"].as_str()?.to_owned(), s["url"].as_str()?.to_owned()))).collect();
+            match status.as_str() {
+                "done" | "completed" => {
+                    post_ai(gen, tr("Legenda gerada."), subtitles);
+                    return;
+                }
+                "failed" | "error" => {
+                    post_ai(gen, trf("O Subgen não conseguiu: {}", &[job["error"].as_str().unwrap_or("erro")]), vec![]);
+                    return;
+                }
+                _ => {
+                    let stage = job["stage"].as_str().unwrap_or(&status).to_owned();
+                    post_ai(gen, trf("Gerando legenda: {}{}", &[&stage, &progress]), vec![]);
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            if GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            let Some(id) = job["id"].as_str().map(str::to_owned) else { return };
+            match crate::companion::get_json(&format!("{base}/jobs/{id}"), 15).await {
+                Some(next) => job = next,
+                None => {
+                    post_ai(gen, tr("O Subgen parou de responder."), vec![]);
+                    return;
+                }
+            }
+        }
+    });
+}
+
+fn post_ai(gen: u64, status: String, subtitles: Vec<(String, String)>) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if GENERATION.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        set_ai_status(&status);
+        if let Some((_, url)) = subtitles.first() {
+            load_subtitle(url);
+        }
+    });
+}
+
+fn set_ai_status(text: &str) {
+    p(|p| p.ai_status = text.to_owned());
+    if let Some(app) = app() {
+        app.set_ai_status(text.into());
+    }
+}
+
+// ---- X-Ray ----
+
+pub fn set_xray(on: bool) {
+    settings::update(|s| s.xray = on);
+    if let Some(app) = app() {
+        app.set_xray_on(on);
+        if !on {
+            app.set_xray_visible(false);
+        }
+    }
+}
+
+/// While paused for a moment: the cast, then who is in the frame.
+fn xray_tick(paused: bool, position: f64) {
+    let Some(app) = app() else { return };
+    if !paused || !app.get_xray_on() || p(|p| p.live) {
+        p(|p| p.xray.paused_since = None);
+        return;
+    }
+    let since = p(|p| *p.xray.paused_since.get_or_insert_with(Instant::now));
+    if since.elapsed() < Duration::from_millis(600) {
+        return;
+    }
+    let meta = p(|p| p.meta.clone());
+    if !meta.id.starts_with("tt") {
+        return;
+    }
+    if !p(|p| p.xray.loaded || p.xray.loading) {
+        p(|p| p.xray.loading = true);
+        let gen = GENERATION.load(Ordering::SeqCst);
+        let video = p(|p| p.video_id.clone());
+        let animation = xray::is_animation(&meta.genres);
+        let dubbed = animation && audio_is_portuguese();
+        crate::runtime().spawn(async move {
+            let mut cast = xray::cast(&meta.kind, &meta.id, video.as_deref(), &meta.billing, dubbed).await;
+            if dubbed {
+                let roles = xray::dubbing(&meta.id, &meta.name, &meta.kind).await;
+                cast = xray::with_dubbing(cast, &roles);
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                if GENERATION.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                p(|p| {
+                    p.xray.cast = cast;
+                    p.xray.loaded = true;
+                    p.xray.loading = false;
+                    p.xray.animation = animation;
+                });
+                show_xray();
+            });
+        });
+        return;
+    }
+    let second = position as u64;
+    let (loaded, animation, asked, has_cast) = p(|p| (p.xray.loaded, p.xray.animation, p.xray.asked, !p.xray.cast.is_empty()));
+    if !loaded || !has_cast {
+        return;
+    }
+    if !app.get_xray_visible() {
+        show_xray();
+    }
+    // Faces: not for animation, once per paused second.
+    if animation || asked == Some(second) {
+        return;
+    }
+    let Some(media) = p(|p| crate::companion::media_url(&p.url)) else { return };
+    p(|p| {
+        p.xray.asked = Some(second);
+        p.xray.scene.clear();
+    });
+    let cast = p(|p| p.xray.cast.clone());
+    let gen = GENERATION.load(Ordering::SeqCst);
+    crate::runtime().spawn(async move {
+        let scene = xray::faces(&media, (position * 1000.0) as u64, &cast).await.unwrap_or_default();
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::SeqCst) == gen && p(|p| p.xray.asked) == Some(second) {
+                p(|p| p.xray.scene = scene);
+                show_xray();
+            }
+        });
+    });
+}
+
+fn audio_is_portuguese() -> bool {
+    let Some(mpv) = mpv() else { return false };
+    let tracks: Vec<Value> = serde_json::from_str(&mpv.get_string("track-list").unwrap_or_default()).unwrap_or_default();
+    tracks
+        .iter()
+        .find(|t| t["type"] == "audio" && t["selected"].as_bool() == Some(true))
+        .and_then(|t| t["lang"].as_str())
+        .is_some_and(|l| matches!(languages::key(l).as_str(), "por" | "pob"))
+}
+
+fn show_xray() {
+    let Some(app) = app() else { return };
+    let (cast, scene, animation) = p(|p| (p.xray.cast.clone(), p.xray.scene.clone(), p.xray.animation));
+    if cast.is_empty() {
+        app.set_xray_visible(false);
+        return;
+    }
+    // In the scene first (left to right), then the rest of the cast.
+    let mut order: Vec<usize> = scene.clone();
+    order.extend((0..cast.len()).filter(|i| !scene.contains(i)));
+    let people: Vec<crate::CastMember> = order
+        .iter()
+        .map(|&i| {
+            let m = &cast[i];
+            let photo = m.photo.clone().unwrap_or_default();
+            crate::CastMember {
+                actor: m.actor.clone().into(),
+                character: m.character.clone().unwrap_or_default().into(),
+                voice: m.dubber.clone().unwrap_or_default().into(),
+                photo: screens::cached_image(&photo),
+                photo_url: photo.into(),
+                in_scene: scene.contains(&i),
+            }
+        })
+        .collect();
+    let title = if animation {
+        tr("Vozes")
+    } else if scene.is_empty() {
+        tr("Elenco")
+    } else {
+        tr("Em cena")
+    };
+    app.set_xray_title(title.into());
+    if scene.is_empty() && !animation {
+        app.set_xray_all(true);
+    } else if !scene.is_empty() {
+        app.set_xray_all(false);
+    } else {
+        app.set_xray_all(true);
+    }
+    app.set_xray_people(ModelRc::new(VecModel::from(people)));
+    app.set_xray_visible(true);
 }
 
 #[allow(dead_code)]

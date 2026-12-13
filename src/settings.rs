@@ -20,6 +20,40 @@ pub struct Settings {
     pub speed_mbps: f64,
     pub sort: String,
     pub check_updates: bool,
+    /// Seconds the skip buttons and arrow keys jump (1 to 30).
+    pub seek_step: u32,
+    /// Player shortcuts: action → key (as Slint reports it), over the defaults.
+    pub keys: std::collections::BTreeMap<String, String>,
+    /// Interface language: "" follows the system, "pt" or "en".
+    pub language: String,
+    /// Theme id (a built-in one, or "url:<https link>"), as in the account's interfaceTheme.
+    pub theme: String,
+    /// A theme loaded from a link, kept for a fast start (its JSON).
+    pub theme_json: String,
+    /// HDR video on an SDR window: mpv's tone mapping ("auto", "bt.2390", "mobius", "reinhard", "clip").
+    pub tone_mapping: String,
+    /// Audio and subtitle language chosen per title (series or film id).
+    pub track_prefs: std::collections::BTreeMap<String, TrackPref>,
+    /// The cinema room during a watch party.
+    pub theater: bool,
+    /// This person's party avatar (look code) and name.
+    pub avatar: String,
+    pub party_name: String,
+    /// Try the next source in the same language when one fails.
+    pub auto_fallback: bool,
+    /// Live TV addon offered once from this address (removing it is respected).
+    pub live_tv_offered: String,
+    /// X-Ray when paused.
+    pub xray: bool,
+    /// HDR straight to an HDR screen (mpv's target-colorspace-hint).
+    pub hdr_passthrough: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrackPref {
+    pub audio: String,
+    pub subtitles: String,
 }
 
 impl Default for Settings {
@@ -34,6 +68,20 @@ impl Default for Settings {
             speed_mbps: 0.0,
             sort: "best".into(),
             check_updates: true,
+            seek_step: 10,
+            keys: Default::default(),
+            language: String::new(),
+            theme: String::new(),
+            theme_json: String::new(),
+            tone_mapping: "auto".into(),
+            track_prefs: Default::default(),
+            theater: true,
+            avatar: String::new(),
+            party_name: String::new(),
+            auto_fallback: true,
+            live_tv_offered: String::new(),
+            xray: true,
+            hdr_passthrough: false,
         }
     }
 }

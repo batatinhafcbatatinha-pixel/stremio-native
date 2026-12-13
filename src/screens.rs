@@ -15,6 +15,8 @@ pub const SEARCH: i32 = 3;
 pub const ADDONS: i32 = 4;
 pub const SETTINGS: i32 = 5;
 pub const DETAILS: i32 = 6;
+pub const LIVE: i32 = 7;
+pub const STATS: i32 = 8;
 
 pub const SORTS: [(Sort, &str, &str); 5] = [
     (Sort::Best, "best", "Melhor combinação"),
@@ -43,6 +45,8 @@ struct Detail {
     videos: Vec<Value>,
     runtime_ms: Option<u64>,
     images: [String; 3],
+    genres: Vec<String>,
+    cast: Vec<String>,
 }
 
 struct RawSource {
@@ -80,6 +84,54 @@ struct Screens {
     // The home as it was last time, shown until the addons answer again.
     board_cache: Option<std::collections::HashMap<String, Value>>,
     board_saved: bool,
+    /// Discover filters: year, runtime, rating, state (indexes into FILTERS).
+    filters: [usize; 4],
+    /// The details page's extra rows were asked for this title.
+    rows_for: String,
+}
+
+/// Discover's filters (the web and TV apps' choices).
+pub const FILTERS: [(&str, &[(&str, &str)]); 4] = [
+    ("year", &[("any", "Qualquer ano"), ("2020", "De 2020 em diante"), ("2010", "De 2010 em diante"), ("2000", "De 2000 em diante"), ("older", "Antes de 2000")]),
+    ("runtime", &[("any", "Qualquer duração"), ("30", "Até 30 min"), ("60", "Até 1 h"), ("120", "Até 2 h")]),
+    ("rating", &[("any", "Qualquer nota"), ("6", "IMDb 6+"), ("7", "IMDb 7+"), ("8", "IMDb 8+")]),
+    ("state", &[("any", "Tudo"), ("unwatched", "Não assistidos"), ("inLibrary", "Na biblioteca"), ("notInLibrary", "Fora da biblioteca")]),
+];
+
+/// Does a Discover item pass the filters?
+pub fn passes(item: &Value, filters: &[usize; 4]) -> bool {
+    let year = item["releaseInfo"].as_str().and_then(|r| regex::Regex::new(r"\b(18|19|20)\d{2}\b").ok()?.find(r).and_then(|m| m.as_str().parse::<u32>().ok()));
+    match FILTERS[0].1[filters[0].min(4)].0 {
+        "any" => {}
+        "older" => {
+            if year.is_none_or(|y| y >= 2000) {
+                return false;
+            }
+        }
+        from => {
+            let from: u32 = from.parse().unwrap_or(0);
+            if year.is_none_or(|y| y < from) {
+                return false;
+            }
+        }
+    }
+    if let Ok(max) = FILTERS[1].1[filters[1].min(3)].0.parse::<u64>() {
+        match item["runtime"].as_str().and_then(backend::runtime_ms) {
+            Some(ms) if ms / 60_000 <= max => {}
+            _ => return false,
+        }
+    }
+    if let Ok(min) = FILTERS[2].1[filters[2].min(3)].0.parse::<f64>() {
+        if item["rating"].as_f64().is_none_or(|r| r < min) {
+            return false;
+        }
+    }
+    match FILTERS[3].1[filters[3].min(3)].0 {
+        "unwatched" => !item["watched"].as_bool().unwrap_or(false),
+        "inLibrary" => item["inLibrary"].as_bool().unwrap_or(false),
+        "notInLibrary" => !item["inLibrary"].as_bool().unwrap_or(false),
+        _ => true,
+    }
 }
 
 thread_local! {
@@ -157,9 +209,9 @@ pub fn init(app: &App) {
     let config = settings::get();
     let sort = SORTS.iter().position(|(_, key, _)| *key == config.sort).unwrap_or(0);
     s(|s| s.sort = sort);
-    app.set_sort_names(model(SORTS.iter().map(|(_, _, name)| SharedString::from(*name)).collect()));
+    app.set_sort_names(model(SORTS.iter().map(|(_, _, name)| SharedString::from(crate::i18n::tr(name))).collect()));
     app.set_default_sort(sort as i32);
-    app.set_anime4k_modes(model(ANIME4K.iter().map(|(_, name)| SharedString::from(*name)).collect()));
+    app.set_anime4k_modes(model(ANIME4K.iter().map(|(_, name)| SharedString::from(crate::i18n::tr(name))).collect()));
     app.set_anime4k_index(ANIME4K.iter().position(|(k, _)| *k == config.anime4k).unwrap_or(0) as i32);
     app.set_hardware_decoding(config.hardware_decoding);
     app.set_discord(config.discord);
@@ -167,13 +219,15 @@ pub fn init(app: &App) {
     app.set_subgen_url(config.subgen_url.into());
     app.set_version(env!("CARGO_PKG_VERSION").into());
     app.set_data_dir(settings::data_dir().display().to_string().into());
+    load_filters(app);
+    crate::extras::init(app);
     refresh_speed();
 }
 
 pub fn refresh_speed() {
     if let Some(app) = app() {
         let learnt = settings::get().speed_mbps;
-        app.set_speed(if learnt > 0.0 { format!("{learnt:.0} Mbps") } else { format!("ainda não medida (usando {:.0} Mbps)", settings::DEFAULT_MBPS) }.into());
+        app.set_speed(if learnt > 0.0 { format!("{learnt:.0} Mbps") } else { crate::i18n::trf("ainda não medida (usando {} Mbps)", &[&format!("{:.0}", settings::DEFAULT_MBPS)]) }.into());
     }
 }
 
@@ -194,6 +248,7 @@ pub fn on_core_event(json: &str) {
                     "remote_addons" | "installed_addons" => refresh_addons(),
                     "auth_link" => refresh_link(),
                     "ctx" => {
+                        crate::extras::account_changed();
                         refresh_account();
                         refresh_library();
                         refresh_addons();
@@ -214,15 +269,15 @@ fn on_event(event: &Value) {
     let args = event.get("args").unwrap_or(&Value::Null);
     match name {
         "UserAuthenticated" => {
-            toast("Conectado à sua conta.");
+            toast(&crate::i18n::tr("Conectado à sua conta."));
             if let Some(app) = app() {
                 app.set_login_error("".into());
             }
             backend::load_board();
         }
-        "UserLoggedOut" => toast("Você saiu da conta."),
-        "AddonInstalled" => toast("Addon instalado."),
-        "AddonUninstalled" => toast("Addon removido."),
+        "UserLoggedOut" => toast(&crate::i18n::tr("Você saiu da conta.")),
+        "AddonInstalled" => toast(&crate::i18n::tr("Addon instalado.")),
+        "AddonUninstalled" => toast(&crate::i18n::tr("Addon removido.")),
         "Error" => {
             let error = args.get("error").unwrap_or(&Value::Null);
             let message = error.get("message").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| error.to_string());
@@ -251,7 +306,10 @@ pub fn navigate(page: i32) {
     }
     app.set_page(page);
     match page {
-        HOME => backend::load_board(),
+        HOME => {
+            backend::load_board();
+            crate::extras::refresh_picks(false);
+        }
         DISCOVER => {
             if !s(|s| std::mem::replace(&mut s.discover_loaded, true)) {
                 backend::load_discover();
@@ -265,7 +323,12 @@ pub fn navigate(page: i32) {
             }
             refresh_addons();
         }
-        SETTINGS => refresh_account(),
+        SETTINGS => {
+            refresh_account();
+            crate::extras::refresh_settings();
+        }
+        LIVE => crate::live::open(),
+        STATS => crate::extras::show_stats(),
         _ => {}
     }
 }
@@ -360,6 +423,24 @@ pub fn images_arrived() {
             }
         }
     }
+    for rows in [app.get_home_picks(), app.get_detail_rows(), app.get_live_rows(), app.get_stats_top()] {
+        for r in 0..rows.row_count() {
+            if let Some(row) = rows.row_data(r) {
+                patch(&row.items);
+            }
+        }
+    }
+    let people = app.get_xray_people();
+    for i in 0..people.row_count() {
+        if let Some(mut person) = people.row_data(i) {
+            if urls.contains(&person.photo_url.to_string()) {
+                if let Some(img) = lookup(&person.photo_url) {
+                    person.photo = img;
+                    people.set_row_data(i, person);
+                }
+            }
+        }
+    }
     patch(&app.get_continue_watching());
     patch(&app.get_discover_items());
     patch(&app.get_library());
@@ -399,12 +480,12 @@ fn item(v: &Value, subtitle: &str) -> Item {
 
 fn kind_label(kind: &str) -> String {
     match kind {
-        "movie" => "Filmes".into(),
-        "series" => "Séries".into(),
-        "channel" => "Canais".into(),
+        "movie" => crate::i18n::tr("Filmes"),
+        "series" => crate::i18n::tr("Séries"),
+        "channel" => crate::i18n::tr("Canais"),
         "tv" => "TV".into(),
         "anime" => "Anime".into(),
-        "other" => "Outros".into(),
+        "other" => crate::i18n::tr("Outros"),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
@@ -596,7 +677,13 @@ pub fn refresh_discover() {
         .map(|c| Choice { label: text(c, "label").into(), selected: c["selected"].as_bool().unwrap_or(false) })
         .collect();
     app.set_discover_genres(model(genres));
-    let items: Vec<Item> = view["items"].as_array().into_iter().flatten().map(|i| item(i, "")).collect();
+    let filters = s(|s| s.filters);
+    let items: Vec<Item> = view["items"].as_array().into_iter().flatten().filter(|i| passes(i, &filters)).map(|i| item(i, "")).collect();
+    // A filter that leaves few items asks for more pages.
+    let filtered_out = view["items"].as_array().map_or(0, |a| a.len()) - items.len();
+    if filtered_out > 0 && items.len() < 30 && view["hasMore"].as_bool().unwrap_or(false) && !view["loading"].as_bool().unwrap_or(false) {
+        backend::discover_next_page();
+    }
     let current = app.get_discover_items();
     // Next page: only the new items are added (keeps the scroll).
     let same_start = current.row_count() > 0 && current.row_count() <= items.len() && current.row_data(0).map(|i| i.id == items[0].id).unwrap_or(false);
@@ -612,6 +699,35 @@ pub fn refresh_discover() {
     app.set_discover_loading(view["loading"].as_bool().unwrap_or(false));
 }
 
+pub fn set_filter(kind: &str, index: i32) {
+    let Some(slot) = FILTERS.iter().position(|(k, _)| *k == kind) else { return };
+    s(|s| s.filters[slot] = index.max(0) as usize);
+    let saved: std::collections::BTreeMap<String, String> = FILTERS.iter().enumerate().map(|(i, (k, options))| ((*k).to_owned(), options[s(|s| s.filters[i]).min(options.len() - 1)].0.to_owned())).collect();
+    crate::store::save("discover-filters", &saved);
+    if let Some(app) = app() {
+        app.set_discover_items(model(vec![]));
+    }
+    refresh_discover();
+}
+
+fn load_filters(app: &App) {
+    let saved: std::collections::BTreeMap<String, String> = crate::store::load("discover-filters");
+    let mut chosen = [0usize; 4];
+    for (i, (kind, options)) in FILTERS.iter().enumerate() {
+        chosen[i] = saved.get(*kind).and_then(|v| options.iter().position(|(k, _)| k == v)).unwrap_or(0);
+    }
+    s(|s| s.filters = chosen);
+    let names = |i: usize| model(FILTERS[i].1.iter().map(|(_, label)| SharedString::from(crate::i18n::tr(label))).collect());
+    app.set_filter_years(names(0));
+    app.set_filter_runtimes(names(1));
+    app.set_filter_ratings(names(2));
+    app.set_filter_states(names(3));
+    app.set_filter_year(chosen[0] as i32);
+    app.set_filter_runtime(chosen[1] as i32);
+    app.set_filter_rating(chosen[2] as i32);
+    app.set_filter_state(chosen[3] as i32);
+}
+
 pub fn discover_more() {
     if let Some(app) = app() {
         if !app.get_discover_loading() {
@@ -623,10 +739,13 @@ pub fn discover_more() {
 
 pub fn refresh_library() {
     let Some(app) = app() else { return };
+    if crate::extras::show_list(&app) {
+        return;
+    }
     let kind = s(|s| s.library_kind.clone());
     let view = backend::library_view(&kind);
     let types: Vec<String> = view["types"].as_array().into_iter().flatten().filter_map(|t| t.as_str().map(str::to_owned)).collect();
-    let mut chips = vec![Choice { label: "Todos".into(), selected: kind.is_empty() }];
+    let mut chips = vec![Choice { label: crate::i18n::tr("Todos").into(), selected: kind.is_empty() }];
     chips.extend(types.iter().map(|t| Choice { label: kind_label(t).into(), selected: *t == kind }));
     app.set_library_types(model(chips));
     s(|s| s.library_types = types);
@@ -674,6 +793,7 @@ pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
     app.set_seasons(model(vec![]));
     app.set_streams_visible(video.is_some());
     app.set_detail_series(kind != "movie");
+    app.set_detail_rows(model(vec![]));
     app.set_detail_loading(true);
     settings::stage("details: opened");
     backend::load_meta(kind, id, video.as_deref());
@@ -730,7 +850,7 @@ fn show_episodes() {
     app.set_seasons(model(
         seasons
             .iter()
-            .map(|n| Choice { label: if *n == 0 { "Especiais".into() } else { format!("Temporada {n}").into() }, selected: Some(*n) == season })
+            .map(|n| Choice { label: if *n == 0 { crate::i18n::tr("Especiais").into() } else { crate::i18n::trf("Temporada {}", &[&n.to_string()]).into() }, selected: Some(*n) == season })
             .collect(),
     ));
     let watched = backend::watched_videos();
@@ -740,7 +860,7 @@ fn show_episodes() {
         .map(|v| {
             let id = text(v, "id");
             Episode {
-                title: { let t = text(v, "title"); if t.is_empty() { format!("Episódio {}", text(v, "episode")) } else { t } }.into(),
+                title: { let t = text(v, "title"); if t.is_empty() { crate::i18n::trf("Episódio {}", &[&text(v, "episode")]) } else { t } }.into(),
                 number: v.get("episode").and_then(Value::as_i64).unwrap_or(0) as i32,
                 released: date(&text(v, "released")).into(),
                 overview: text(v, "overview").replace('\n', " ").into(),
@@ -787,7 +907,7 @@ fn refresh_details() {
         for (key, label) in [("directors", "Direção"), ("writers", "Roteiro"), ("cast", "Elenco")] {
             let names = list(key);
             if !names.is_empty() {
-                people.push(format!("{label}: {names}"));
+                people.push(format!("{}: {names}", crate::i18n::tr(label)));
             }
         }
         app.set_detail_people(people.join("\n").into());
@@ -803,9 +923,13 @@ fn refresh_details() {
         app.set_detail_series(series);
         let runtime_ms = backend::runtime_ms(&text(meta, "runtime"));
         let selected = view["selectedVideoId"].as_str().map(str::to_owned);
+        let strings = |key: &str| meta[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(unescape)).collect::<Vec<_>>();
+        let (genres, cast) = (strings("genres"), strings("cast"));
         s(|s| {
             s.detail.title = title.clone();
             s.detail.images = images;
+            s.detail.genres = genres;
+            s.detail.cast = cast;
             s.detail.runtime_ms = runtime_ms;
             if s.detail.season.is_none() {
                 s.detail.season = selected
@@ -821,11 +945,16 @@ fn refresh_details() {
         }
         let streams_title = match selected.as_ref().and_then(|sel| videos.iter().find(|v| text(v, "id") == *sel)) {
             Some(v) if series => format!("T{}E{} · {}", text(v, "season"), text(v, "episode"), text(v, "title")),
-            _ => "Fontes".into(),
+            _ => crate::i18n::tr("Fontes"),
         };
         app.set_streams_title(streams_title.into());
         app.set_streams_visible(selected.is_some());
         app.set_detail_in_library(view["inLibrary"].as_bool().unwrap_or(false));
+        crate::extras::detail_lists(&app, &id);
+        if !id.is_empty() && s(|s| s.rows_for != id) {
+            s(|s| s.rows_for = id.clone());
+            crate::extras::detail_rows(&kind, &id);
+        }
     }
     if settings::timing() {
         let groups: Vec<String> = view["streamGroups"].as_array().into_iter().flatten().map(|g| format!("{}:{}", text(g, "addon"), if text(g, "state") == "loading" { "…".to_owned() } else { g["streams"].as_array().map_or(0, |a| a.len()).to_string() })).collect();
@@ -833,7 +962,7 @@ fn refresh_details() {
     }
     app.set_detail_loading(text(&view, "metaState") == "loading");
     if text(&view, "metaState") == "error" {
-        app.set_detail_title("Não foi possível carregar este título.".into());
+        app.set_detail_title(crate::i18n::tr("Não foi possível carregar este título.").into());
     }
 
     // Sources
@@ -856,7 +985,7 @@ fn refresh_details() {
     let mut seen = std::collections::HashSet::new();
     addons.retain(|a| seen.insert(a.clone()));
     let status = if loading > 0 {
-        format!("Buscando fontes em {loading} addon{}…", if loading > 1 { "s" } else { "" })
+        crate::i18n::trf("Buscando fontes em {} addon(s)…", &[&loading.to_string()])
     } else if sources.is_empty() && view["selectedVideoId"].is_string() {
         "Nenhuma fonte encontrada nos seus addons.".into()
     } else {
@@ -908,7 +1037,7 @@ fn badges(info: &StreamInfo) -> String {
 pub fn show_sources() {
     let Some(app) = app() else { return };
     let (sort, filter, addons, runtime) = s(|s| (s.sort, s.addon_filter, s.addon_names.clone(), s.detail.runtime_ms));
-    let mut chips = vec![Choice { label: "Todos".into(), selected: filter == 0 }];
+    let mut chips = vec![Choice { label: crate::i18n::tr("Todos").into(), selected: filter == 0 }];
     chips.extend(addons.iter().enumerate().map(|(i, a)| Choice { label: a.into(), selected: filter == i + 1 }));
     app.set_source_addons(model(chips));
     app.set_source_sorts(model(SORTS.iter().enumerate().map(|(i, (_, _, name))| Choice { label: (*name).into(), selected: i == sort }).collect()));
@@ -954,9 +1083,9 @@ pub fn show_sources() {
                     name: r.name.replace('\n', " ").into(),
                     description: r.description.clone().into(),
                     badges: if not_ready(i) {
-                        format!("{}  ·  Não está pronto no serviço", badges(&r.info)).into()
+                        format!("{}  ·  {}", badges(&r.info), crate::i18n::tr("Não está pronto no serviço")).into()
                     } else if too_big(i) {
-                        format!("{}  ·  Não cabe no disco", badges(&r.info)).into()
+                        format!("{}  ·  {}", badges(&r.info), crate::i18n::tr("Não cabe no disco")).into()
                     } else {
                         badges(&r.info).into()
                     },
@@ -1010,6 +1139,50 @@ pub fn mark_not_ready(name: &str, description: &str) {
     show_sources();
 }
 
+/// After the source at `failed` did not play: the next one in the order
+/// shown with the same kind of audio (Portuguese or not), not tried yet.
+pub fn next_source(failed: (usize, usize), tried: &[(usize, usize)]) -> Option<(usize, usize)> {
+    s(|s| {
+        let info = |key: (usize, usize)| s.sources.iter().find(|r| (r.group, r.index) == key);
+        let failed_info = info(failed)?;
+        let (pt, foreign) = (failed_info.info.portuguese_audio, failed_info.info.foreign);
+        let start = s.shown.iter().position(|k| *k == failed).map(|i| i + 1).unwrap_or(0);
+        let order: Vec<(usize, usize)> = s.shown.iter().skip(start).chain(s.shown.iter().take(start)).copied().collect();
+        order.into_iter().find(|key| {
+            !tried.contains(key)
+                && info(*key).is_some_and(|r| r.info.portuguese_audio == pt && r.info.foreign == foreign && !s.not_ready.contains(&source_key(&r.name, &r.description)))
+        })
+    })
+}
+
+/// (type, id, name, genres, cast) of the open title.
+pub fn detail_meta() -> (String, String, String, Vec<String>, Vec<String>) {
+    s(|s| (s.detail.kind.clone(), s.detail.id.clone(), s.detail.title.clone(), s.detail.genres.clone(), s.detail.cast.clone()))
+}
+
+/// A poster item from plain values (lists, recommendations, channels).
+pub fn plain_item(id: &str, kind: &str, name: &str, poster: &str, subtitle: &str) -> Item {
+    Item {
+        id: id.into(),
+        kind: kind.into(),
+        name: name.into(),
+        poster: s(|s| s.images.get(poster).cloned()).unwrap_or_default(),
+        poster_url: poster.into(),
+        progress: 0.0,
+        video_id: SharedString::default(),
+        subtitle: subtitle.into(),
+    }
+}
+
+/// An image already loaded (or none yet: asked for by whoever shows it).
+pub fn cached_image(url: &str) -> Image {
+    s(|s| s.images.get(url).cloned()).unwrap_or_default()
+}
+
+pub fn model_of<T: Clone + 'static>(items: Vec<T>) -> ModelRc<T> {
+    model(items)
+}
+
 pub fn detail_runtime_ms() -> Option<u64> {
     s(|s| s.detail.runtime_ms)
 }
@@ -1058,7 +1231,7 @@ pub fn install_addon(url: &str) {
     if url.is_empty() {
         return;
     }
-    toast("Instalando addon…");
+    toast(&crate::i18n::tr("Instalando addon…"));
     crate::runtime().spawn(async move {
         let result = backend::install_addon(&url).await;
         let _ = slint::invoke_from_event_loop(move || match result {

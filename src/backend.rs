@@ -163,9 +163,16 @@ pub fn discover_view() -> Value {
             .catalog
             .iter()
             .filter_map(|page| match &page.content {
-                Some(Loadable::Ready(items)) => Some(items.iter().map(|i| json!({
-                    "id": i.id, "type": i.r#type, "name": i.name, "poster": i.poster.as_ref().map(|u| u.as_str()),
-                }))),
+                Some(Loadable::Ready(items)) => Some(items.iter().map(|i| {
+                    let library = model.ctx.library.items.get(&i.id).filter(|l| !l.removed && !l.temp);
+                    let rating = i.links.iter().find(|l| l.category.eq_ignore_ascii_case("imdb")).and_then(|l| l.name.trim().parse::<f64>().ok());
+                    json!({
+                        "id": i.id, "type": i.r#type, "name": i.name, "poster": i.poster.as_ref().map(|u| u.as_str()),
+                        "releaseInfo": i.release_info, "runtime": i.runtime, "rating": rating,
+                        "inLibrary": library.is_some(),
+                        "watched": model.ctx.library.items.get(&i.id).map(|l| l.watched()).unwrap_or(false),
+                    })
+                })),
                 _ => None,
             })
             .flatten()
@@ -382,4 +389,69 @@ pub fn runtime_ms(text: &str) -> Option<u64> {
     let minutes = number("min").or_else(|| number("m")).unwrap_or(0);
     let total = hours * 60 + minutes;
     (total > 0).then_some(total * 60_000)
+}
+
+/// One library entry with what statistics and recommendations need.
+#[derive(Clone, Debug, Default)]
+pub struct LibEntry {
+    pub id: String,
+    pub kind: String,
+    pub name: String,
+    pub poster: Option<String>,
+    pub removed: bool,
+    pub watched_ms: u64,
+    pub finished: bool,
+    /// Seconds since 1970 of the last watch (0 never).
+    pub last_watched: i64,
+}
+
+/// Every library item (removed ones too: they were watched once).
+pub fn library_entries() -> Vec<LibEntry> {
+    runtime::with_model(|model| {
+        model
+            .ctx
+            .library
+            .items
+            .values()
+            .filter(|i| !i.temp || i.state.overall_time_watched > 0)
+            .map(|i| LibEntry {
+                id: i.id.clone(),
+                kind: i.r#type.clone(),
+                name: i.name.clone(),
+                poster: i.poster.as_ref().map(|u| u.to_string()),
+                removed: i.removed || i.temp,
+                watched_ms: i.state.overall_time_watched,
+                finished: i.state.times_watched > 0 || i.state.flagged_watched > 0,
+                last_watched: i.state.last_watched.map(|t| t.timestamp()).unwrap_or(0),
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// Channel catalogs of the installed addons: (addon base URL, addon name, catalog id, catalog name).
+pub fn tv_catalogs() -> Vec<(String, String, String, String)> {
+    runtime::with_model(|model| {
+        model
+            .ctx
+            .profile
+            .addons
+            .iter()
+            .flat_map(|addon| {
+                let base = addon.transport_url.as_str().trim_end_matches("/manifest.json").to_owned();
+                addon
+                    .manifest
+                    .catalogs
+                    .iter()
+                    .filter(|c| c.r#type == "tv" && !c.has_required_extra())
+                    .map(move |c| (base.clone(), addon.manifest.name.clone(), c.id.clone(), c.name.clone().unwrap_or_else(|| c.id.clone())))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn addon_installed(id: &str) -> bool {
+    runtime::with_model(|model| model.ctx.profile.addons.iter().any(|a| a.manifest.id == id)).unwrap_or(false)
 }

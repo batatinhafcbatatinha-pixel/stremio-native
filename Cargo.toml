@@ -26,10 +26,16 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # (default-tls: Windows SChannel and CNG, no C toolchain needed).
 librqbit = { version = "8", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
 discord-rich-presence = "0.2"
+# Watch party rooms of the companion service (plain ws:// on the local network).
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+sys-locale = "0.3"
 
 # The tray needs GTK's main loop on Linux, which this app does not run (src/tray.rs).
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 tray-icon = "0.21"
+# The system's file dialog for subtitles (on Linux: drag the file or paste its path).
+rfd = { version = "0.15", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
