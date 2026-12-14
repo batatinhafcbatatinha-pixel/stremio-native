@@ -863,3 +863,9 @@ msgstr "Director"
 
 msgid "Roteiro"
 msgstr "Writers"
+
+msgid "Este programa não abriu; indo para o próximo do canal…"
+msgstr "This programme did not open; going to the channel's next one…"
+
+msgid "Buscar"
+msgstr "Search"

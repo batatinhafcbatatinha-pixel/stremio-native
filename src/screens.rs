@@ -656,6 +656,21 @@ fn choices(v: &Value) -> Vec<Choice> {
         .collect()
 }
 
+/// The addon of a Discover catalog: its name, else the first word of its host
+/// (v3-cinemeta.strem.io → v3-cinemeta).
+fn catalog_addon(catalog: &Value) -> String {
+    for name in [&catalog["addon"]["manifest"]["name"], &catalog["addonName"], &catalog["addon"]["name"]] {
+        if let Some(name) = name.as_str().filter(|n| !n.is_empty()) {
+            return name.to_owned();
+        }
+    }
+    let address = catalog["request"]["base"].as_str().or_else(|| catalog["deepLinks"]["discover"].as_str()).unwrap_or("");
+    let address = address.replace("%3A", ":").replace("%2F", "/");
+    let host = address.split("://").nth(1).unwrap_or("").split(['/', '?', ':']).next().unwrap_or("");
+    let host = host.trim_start_matches("www.");
+    if host.is_empty() { "addon".to_owned() } else { host.split('.').next().unwrap_or(host).to_owned() }
+}
+
 pub fn refresh_discover() {
     let Some(app) = app() else { return };
     let view = backend::discover_view();
@@ -663,11 +678,17 @@ pub fn refresh_discover() {
         return;
     }
     app.set_discover_types(model(choices(&view["types"])));
-    let catalogs: Vec<Choice> = view["catalogs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|c| Choice { label: text(c, "label").into(), selected: c["selected"].as_bool().unwrap_or(false) })
+    let list: Vec<&Value> = view["catalogs"].as_array().into_iter().flatten().collect();
+    let labels: Vec<String> = list.iter().map(|c| text(c, "label")).collect();
+    let catalogs: Vec<Choice> = list
+        .iter()
+        .zip(&labels)
+        .map(|(c, label)| {
+            // Two addons with a "Popular": say whose each one is.
+            let repeated = labels.iter().filter(|l| *l == label).count() > 1;
+            let label = if repeated { format!("{label} · {}", catalog_addon(c)) } else { label.clone() };
+            Choice { label: label.into(), selected: c["selected"].as_bool().unwrap_or(false) }
+        })
         .collect();
     app.set_discover_catalogs(model(catalogs));
     let genres: Vec<Choice> = view["genres"]

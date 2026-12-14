@@ -449,6 +449,31 @@ fn wire(app: &App) {
     app.on_select_season(screens::select_season);
     app.on_select_episode(|e| screens::select_episode(&e));
     app.global::<Posters>().on_want(|url| images::want_poster(&url));
+
+    // Keyboard outside the player: an arrow a screen does not handle moves the
+    // focus like Tab / Shift+Tab; Escape closes the page opened on top.
+    let weak = app.as_weak();
+    app.global::<Nav>().on_step(move |forward| {
+        let weak = weak.clone();
+        // After the current key event: Slint handles a Tab nobody took.
+        slint::Timer::single_shot(Duration::ZERO, move || {
+            let Some(app) = weak.upgrade() else { return };
+            let key: slint::SharedString = if forward { slint::platform::Key::Tab.into() } else { slint::platform::Key::Backtab.into() };
+            app.window().dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.clone() });
+            app.window().dispatch_event(slint::platform::WindowEvent::KeyReleased { text: key });
+        });
+    });
+    app.global::<Nav>().on_escape(|| {
+        if player::active() {
+            player::key(&slint::SharedString::from(slint::platform::Key::Escape));
+            return;
+        }
+        if let Some(app) = screens::app() {
+            if matches!(app.get_page(), screens::DETAILS | screens::SEARCH | screens::STATS) {
+                screens::back();
+            }
+        }
+    });
     app.on_toggle_watched(|e| backend::mark_video_watched(&e.id, !e.watched));
     app.on_sort_sources(screens::sort_sources);
     app.on_filter_addon(screens::filter_addon);

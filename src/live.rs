@@ -28,6 +28,10 @@ struct Live {
     lineup: Vec<Channel>,
     lineup_base: String,
     current: Option<usize>,
+    // The channel's other sources (its next programme), tried when the one on
+    // air fails, and the source playing now.
+    reserve: Vec<String>,
+    playing: Option<String>,
 }
 
 thread_local! {
@@ -161,6 +165,12 @@ pub fn step(by: i32) {
 }
 
 fn play_current() {
+    tune_in(None);
+}
+
+/// Plays what the channel has on air; `skip` is a source not to play again
+/// (the programme that just ended), unless it is the only one.
+fn tune_in(skip: Option<String>) {
     let Some((base, channel)) = l(|s| s.current.and_then(|i| s.lineup.get(i).cloned()).map(|c| (s.lineup_base.clone(), c))) else { return };
     crate::screens::toast(&format!("{} {}", crate::i18n::tr("Sintonizando"), channel.name));
     crate::runtime().spawn(async move {
@@ -168,23 +178,67 @@ fn play_current() {
         let streams = crate::companion::get_json(&url, 15).await.and_then(|v| v["streams"].as_array().cloned()).unwrap_or_default();
         let guide = crate::companion::get_json(&format!("{base}/meta/tv/{}.json", crate::companion::encode(&channel.id)), 10).await.and_then(|v| v["meta"]["videos"].as_array().cloned()).unwrap_or_default();
         let on_air = programme_at(&guide, chrono::Utc::now().timestamp_millis()).map(|(t, left)| format!("{t} · {left} min")).unwrap_or_default();
-        let playable = streams.iter().find_map(|s| {
-            if let Some(url) = s["url"].as_str() {
-                return Some(crate::player::Direct::Url(url.to_owned()));
-            }
-            let hash = s["infoHash"].as_str()?;
-            Some(crate::player::Direct::Url(format!("magnet:?xt=urn:btih:{hash}")))
-        });
-        let _ = slint::invoke_from_event_loop(move || match playable {
-            Some(crate::player::Direct::Url(url)) if url.starts_with("magnet:") => {
-                if let Some(link) = crate::integrations::parse_link(&url) {
-                    crate::screens::open_link(link);
+        let sources = playable_sources(&streams, skip.as_deref());
+        let _ = slint::invoke_from_event_loop(move || {
+            let mut sources = sources.into_iter();
+            match sources.next() {
+                Some(url) if url.starts_with("magnet:") => {
+                    if let Some(link) = crate::integrations::parse_link(&url) {
+                        crate::screens::open_link(link);
+                    }
                 }
+                Some(url) => {
+                    l(|s| {
+                        s.reserve = sources.filter(|u| !u.starts_with("magnet:")).collect();
+                        s.playing = Some(url.clone());
+                    });
+                    crate::player::play_live(crate::player::Direct::Url(url), channel.name.clone(), on_air);
+                }
+                None => crate::screens::toast(&crate::i18n::tr("Este canal não tem uma fonte tocável agora.")),
             }
-            Some(what) => crate::player::play_live(what, channel.name.clone(), on_air),
-            None => crate::screens::toast(&crate::i18n::tr("Este canal não tem uma fonte tocável agora.")),
         });
     });
+}
+
+/// The sources of a channel's streams, in order, without `skip` unless it is the only one.
+pub fn playable_sources(streams: &[Value], skip: Option<&str>) -> Vec<String> {
+    let all: Vec<String> = streams
+        .iter()
+        .filter_map(|s| {
+            if let Some(url) = s["url"].as_str() {
+                return Some(url.to_owned());
+            }
+            s["infoHash"].as_str().map(|hash| format!("magnet:?xt=urn:btih:{hash}"))
+        })
+        .collect();
+    let rest: Vec<String> = all.iter().filter(|u| Some(u.as_str()) != skip).cloned().collect();
+    if rest.is_empty() { all } else { rest }
+}
+
+/// The source on air failed: plays the channel's next one. False when there is none.
+pub fn fallback() -> bool {
+    let next = l(|s| {
+        if s.current.is_none() || s.reserve.is_empty() {
+            return None;
+        }
+        let url = s.reserve.remove(0);
+        s.playing = Some(url.clone());
+        s.current.and_then(|i| s.lineup.get(i).cloned()).map(|c| (url, c.name))
+    });
+    let Some((url, name)) = next else { return false };
+    crate::screens::toast(&crate::i18n::tr("Este programa não abriu; indo para o próximo do canal…"));
+    crate::player::play_live(crate::player::Direct::Url(url), name, String::new());
+    true
+}
+
+/// The programme is over: tunes in again to what is on air now.
+pub fn programme_ended() -> bool {
+    if l(|s| s.current.is_none()) {
+        return false;
+    }
+    let played = l(|s| s.playing.clone());
+    tune_in(played);
+    true
 }
 
 pub fn in_channel_mode() -> bool {
@@ -192,7 +246,11 @@ pub fn in_channel_mode() -> bool {
 }
 
 pub fn leave_channels() {
-    l(|s| s.current = None);
+    l(|s| {
+        s.current = None;
+        s.reserve.clear();
+        s.playing = None;
+    });
 }
 
 /// The fork's live TV addon on this PC or the companion's PC, offered once.
@@ -230,6 +288,14 @@ fn offer_addon() {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn sources_skip_what_just_ended() {
+        let streams = vec![json!({"name": "Agora", "url": "http://a"}), json!({"externalUrl": "http://site"}), json!({"name": "Próximo", "url": "http://b"})];
+        assert_eq!(super::playable_sources(&streams, None), vec!["http://a", "http://b"]);
+        assert_eq!(super::playable_sources(&streams, Some("http://a")), vec!["http://b"]);
+        assert_eq!(super::playable_sources(&streams[..1], Some("http://a")), vec!["http://a"]);
+    }
 
     #[test]
     fn on_air() {

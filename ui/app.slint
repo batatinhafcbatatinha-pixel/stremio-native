@@ -1,7 +1,7 @@
 // Stremio Fork desktop, native. The whole interface is Slint, drawn by the GPU
 // (OpenGL); the video is drawn by mpv into the same window and context, under
 // the interface (or into a corner, as the mini player).
-import { LineEdit, Button, ComboBox, Switch, ScrollView, ListView, Slider, Palette } from "std-widgets.slint";
+import { LineEdit, Button, ComboBox, ScrollView, ListView, Slider, Palette } from "std-widgets.slint";
 
 // Colors, set by the chosen theme (src/themes.rs).
 export global Theme {
@@ -23,10 +23,86 @@ export global Theme {
     in-out property <bool> light: false;
 }
 
+// On/off switch in the app's colors (the standard one took the Windows
+// accent color, beige on some PCs). Space or Enter toggles it from the keyboard.
+component Toggle inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in-out property <bool> checked;
+    callback toggled();
+    accessible-role: switch;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { flip(); }
+    forward-focus: focus;
+    min-height: 28px;
+    function flip() {
+        if (!root.enabled) { return; }
+        root.checked = !root.checked;
+        root.toggled();
+    }
+    focus := FocusScope {
+        key-pressed(event) => {
+            if (event.text == " " || event.text == "\n") { root.flip(); return accept; }
+            reject
+        }
+    }
+    touch := TouchArea { clicked => { focus.focus(); root.flip(); } }
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+        Rectangle {
+            width: 40px;
+            height: 20px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 10px;
+            background: root.checked ? Theme.accent : Theme.raised;
+            border-width: root.checked ? 0px : 1px;
+            border-color: Theme.dim;
+            opacity: root.enabled ? 1 : 0.4;
+            animate background { duration: 120ms; }
+            Rectangle {
+                width: 14px;
+                height: 14px;
+                y: 3px;
+                x: root.checked ? parent.width - self.width - 3px : 3px;
+                border-radius: 7px;
+                background: root.checked ? Theme.accent-text : Theme.dim;
+                animate x { duration: 120ms; }
+            }
+            Rectangle {
+                visible: focus.has-focus;
+                x: -3px; y: -3px;
+                width: parent.width + 6px; height: parent.height + 6px;
+                border-radius: 13px;
+                border-width: 2px;
+                border-color: Theme.text;
+            }
+        }
+        Text {
+            text: root.text;
+            color: root.enabled ? Theme.text : Theme.dim;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+}
+
 // Icons drawn as paths (24×24): system fonts lack many symbols.
 // A poster's picture is asked for when the poster is made, and posters
 // are made only near the visible part of a row or grid: what is on screen
 // loads first, and a home of twenty rows does not lay out a thousand.
+// Keyboard: arrows move the focus like Tab / Shift+Tab where a screen has no
+// better idea (src/main.rs sends the Tab); Escape goes back.
+export global Nav {
+    callback step(bool);
+    callback escape();
+    // Bumped to send the focus to the sidebar's current page / to the page.
+    in-out property <int> sidebar-tick: -1;
+    in-out property <int> content-tick: -1;
+}
+
 export global Posters {
     callback want(string);
 }
@@ -263,19 +339,57 @@ export struct Bar2 {
 
 component Clickable inherits Rectangle {
     callback clicked;
+    // An arrow key on this item; true when the screen moved the focus itself.
+    callback arrow(string) -> bool;
     in property <bool> enabled: true;
+    // What a screen reader says for it.
+    in property <string> label;
     out property <bool> hovered: touch.has-hover;
+    out property <bool> focused: keys.has-focus;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+    forward-focus: keys;
+    // Asks for the focus when the number changes (screens move the focus this way).
+    in property <int> focus-request: -1;
+    changed focus-request => { if (root.focus-request >= 0) { keys.focus(); } }
+    public function take-focus() { keys.focus(); }
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => { root.clicked(); }
     }
+    keys := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") { root.clicked(); return accept; }
+            if (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (root.arrow(event.text == Key.LeftArrow ? "left" : event.text == Key.RightArrow ? "right" : event.text == Key.UpArrow ? "up" : "down")) { return accept; }
+                Nav.step(event.text == Key.RightArrow || event.text == Key.DownArrow);
+                return accept;
+            }
+            if (event.text == Key.Escape) { Nav.escape(); return accept; }
+            reject
+        }
+    }
     @children
+    // Focus ring, over the content.
+    if keys.has-focus: Rectangle {
+        x: -3px; y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: root.border-radius + 3px;
+        border-width: 2px;
+        border-color: Theme.text;
+    }
 }
 
 component Chip inherits Clickable {
     in property <string> text;
     in property <bool> selected;
+    label: root.text;
     height: 32px;
     border-radius: 16px;
     background: root.selected ? Theme.accent : (root.hovered ? Theme.hover : Theme.raised);
@@ -289,6 +403,7 @@ component Chip inherits Clickable {
 component IconButton inherits Clickable {
     in property <string> text;
     in property <string> icon;
+    label: root.text;
     in property <bool> filled;
     in property <length> size: 44px;
     in property <length> font: 20px;
@@ -308,6 +423,7 @@ component IconButton inherits Clickable {
 component PillButton inherits Clickable {
     in property <string> text;
     in property <bool> primary;
+    label: root.text;
     height: 40px;
     border-radius: 20px;
     background: root.primary ? (root.hovered ? Theme.accent.brighter(15%) : Theme.accent) : (root.hovered ? Theme.hover : Theme.raised);
@@ -321,6 +437,7 @@ component PillButton inherits Clickable {
 
 component Poster inherits Clickable {
     in property <Item> item;
+    label: root.item.name;
     width: 150px;
     height: 262px;
     background: transparent;
@@ -333,7 +450,7 @@ component Poster inherits Clickable {
         border-radius: Theme.radius;
         clip: true;
         background: Theme.raised;
-        border-width: root.hovered ? 2px : 0;
+        border-width: root.hovered || root.focused ? 2px : 0;
         border-color: Theme.accent;
         Text {
             text: root.item.name;
@@ -380,8 +497,36 @@ component PosterRow inherits Rectangle {
     // False while the row is far from the visible part of the page.
     in property <bool> near: true;
     callback open(Item);
+    // Keyboard: ↑/↓ leave the row (the page decides where to); true if it moved.
+    callback vertical(bool) -> bool;
+    // The page sends the focus here by changing this number.
+    in property <int> focus-request: -1;
+    property <int> cursor: 0;
+    property <int> tick: -1;
     height: 312px;
     property <length> step: 166px;
+    accessible-role: list;
+    accessible-label: root.shelf.title;
+    function show(index: int) {
+        if (index * root.step < -flick.content-x) {
+            flick.content-x = -index * root.step;
+        } else if ((index + 1) * root.step > -flick.content-x + flick.width) {
+            flick.content-x = min(0, flick.width - (index + 1) * root.step);
+        }
+    }
+    function go(index: int) {
+        root.cursor = index;
+        root.show(index);
+        root.tick += 1;
+    }
+    changed focus-request => {
+        if (root.focus-request >= 0 && root.shelf.items.length > 0) {
+            // The poster it was on, if still in view; else the first in view.
+            let first = ceil(-flick.content-x / root.step);
+            let last = max(first, floor((-flick.content-x + flick.width) / root.step) - 1);
+            root.go(min(root.shelf.items.length - 1, max(first, min(last, root.cursor))));
+        }
+    }
     Text { x: 32px; y: 6px; text: root.shelf.title; color: Theme.text; font-size: 18px; font-weight: 700; }
     if root.shelf.loading && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: @tr("Carregando…"); color: Theme.dim; }
     if root.shelf.failed && root.shelf.items.length == 0: Text { x: 32px; y: 120px; text: @tr("Nada aqui (o addon não respondeu)."); color: Theme.dim; }
@@ -398,7 +543,20 @@ component PosterRow inherits Rectangle {
             height: 262px;
             if root.near && (i + 3) * root.step > -flick.content-x && (i - 3) * root.step < -flick.content-x + flick.width: Poster {
                 item: item;
+                focus-request: i == root.cursor ? root.tick : -1;
                 clicked => { root.open(item); }
+                changed focused => { if (self.focused) { root.cursor = i; root.show(i); } }
+                arrow(direction) => {
+                    if (direction == "right") {
+                        if (i + 1 < root.shelf.items.length) { root.go(i + 1); }
+                        return true;
+                    }
+                    if (direction == "left") {
+                        if (i > 0) { root.go(i - 1); } else { Nav.sidebar-tick += 1; }
+                        return true;
+                    }
+                    return root.vertical(direction == "down");
+                }
             }
         }
     }
@@ -427,6 +585,21 @@ component PosterGrid inherits Rectangle {
     callback open(Item);
     callback reached-end;
     property <int> columns: max(1, floor((root.width - 64px) / 166px));
+    property <int> cursor: 0;
+    property <int> tick: -1;
+    property <int> content-request: Nav.content-tick;
+    accessible-role: list;
+    function go(index: int) {
+        root.cursor = index;
+        let row-y = root.top + floor(index / root.columns) * 280px;
+        if (row-y < -flick.content-y) {
+            flick.content-y = -row-y;
+        } else if (row-y + 280px > -flick.content-y + flick.height) {
+            flick.content-y = min(0, flick.height - row-y - 280px);
+        }
+        root.tick += 1;
+    }
+    changed content-request => { if (root.items.length > 0) { root.go(min(root.cursor, root.items.length - 1)); } }
     flick := Flickable {
         content-height: root.top + ceil(root.items.length / root.columns) * 280px + root.bottom;
         for item[i] in root.items: Rectangle {
@@ -436,7 +609,27 @@ component PosterGrid inherits Rectangle {
             height: 262px;
             if self.y + 280px * 3 > -flick.content-y && self.y - 280px * 2 < -flick.content-y + flick.height: Poster {
                 item: item;
+                focus-request: i == root.cursor ? root.tick : -1;
                 clicked => { root.open(item); }
+                changed focused => { if (self.focused) { root.cursor = i; } }
+                arrow(direction) => {
+                    if (direction == "right") {
+                        if (i + 1 < root.items.length) { root.go(i + 1); }
+                        return true;
+                    }
+                    if (direction == "left") {
+                        if (mod(i, root.columns) > 0) { root.go(i - 1); } else { Nav.sidebar-tick += 1; }
+                        return true;
+                    }
+                    if (direction == "down") {
+                        if (i + root.columns < root.items.length) { root.go(i + root.columns); }
+                        else if (floor(i / root.columns) < floor((root.items.length - 1) / root.columns)) { root.go(root.items.length - 1); }
+                        return true;
+                    }
+                    // ↑ on the first row: to the filters above.
+                    if (i >= root.columns) { root.go(i - root.columns); return true; }
+                    return false;
+                }
             }
         }
         changed content-y => {
@@ -447,8 +640,14 @@ component PosterGrid inherits Rectangle {
 
 component NavItem inherits Clickable {
     in property <string> icon;
-    in property <string> label;
     in property <bool> active;
+    accessible-role: tab;
+    focus-request: root.active ? Nav.sidebar-tick : -1;
+    // → goes into the page.
+    arrow(direction) => {
+        if (direction == "right") { Nav.content-tick += 1; return true; }
+        return false;
+    }
     height: 64px;
     background: root.active ? Theme.raised : (root.hovered ? Theme.panel : transparent);
     border-radius: 12px;
@@ -582,6 +781,8 @@ export component App inherits Window {
     in property <string> toast;
     callback navigate(int);
     callback back();
+    // The search lost its cursor only by clicking elsewhere.
+    changed page => { search-box.clear-focus(); }
     callback search(string);
     callback open-item(Item);
     callback open-link(string);
@@ -878,11 +1079,26 @@ export component App inherits Window {
                     padding-top: 12px;
                     padding-bottom: 12px;
                     spacing: 12px;
-                    if root.page == 6 || root.page == 3: IconButton { icon: Icons.back; size: 40px; clicked => { root.back(); } }
-                    search-box := LineEdit {
-                        placeholder-text: @tr("Buscar filmes, séries, links magnet…");
-                        text <=> root.query;
-                        accepted(text) => { root.search(text); }
+                    if root.page == 6 || root.page == 3: IconButton { icon: Icons.back; label: @tr("Voltar"); size: 40px; clicked => { root.back(); } }
+                    FocusScope {
+                        focus-on-click: false;
+                        focus-on-tab-navigation: false;
+                        // Escape leaves the search (it kept the cursor after
+                        // changing page); ↓ goes into the page.
+                        key-pressed(event) => {
+                            if (event.text == Key.Escape || event.text == Key.DownArrow) {
+                                search-box.clear-focus();
+                                Nav.content-tick += 1;
+                                return accept;
+                            }
+                            reject
+                        }
+                        search-box := LineEdit {
+                            placeholder-text: @tr("Buscar filmes, séries, links magnet…");
+                            accessible-label: @tr("Buscar");
+                            text <=> root.query;
+                            accepted(text) => { root.search(text); }
+                        }
                     }
                     if root.update-available != "": PillButton {
                         text: @tr("Atualizar para ") + root.update-available;
@@ -896,19 +1112,49 @@ export component App inherits Window {
             if root.page == 0: home := ScrollView {
                 y: 64px;
                 height: parent.height - 64px;
+                // Keyboard: the row with the focus (rows are 312px high, in order:
+                // continue watching, picks, the board).
+                property <int> first-pick: root.continue-watching.length > 0 ? 1 : 0;
+                property <int> rows: self.first-pick + root.home-picks.length + root.board.length;
+                property <int> focus-row: 0;
+                property <int> tick: -1;
+                property <int> content-request: Nav.content-tick;
+                function to-row(row: int) {
+                    home.focus-row = row;
+                    let top = row * 312px;
+                    if (top < -home.viewport-y) {
+                        home.viewport-y = -top;
+                    } else if (top + 312px > -home.viewport-y + home.visible-height) {
+                        home.viewport-y = min(0, home.visible-height - top - 312px);
+                    }
+                    home.tick += 1;
+                }
+                function move(row: int, down: bool) -> bool {
+                    let next = row + (down ? 1 : -1);
+                    if (next < 0 || next >= home.rows) { return false; }
+                    home.to-row(next);
+                    return true;
+                }
+                changed content-request => { if (home.rows > 0) { home.to-row(min(home.focus-row, home.rows - 1)); } }
                 VerticalLayout {
                 alignment: start;
                 if root.continue-watching.length > 0: PosterRow {
                     shelf: { title: @tr("Continuar assistindo"), items: root.continue-watching };
+                    focus-request: home.focus-row == 0 ? home.tick : -1;
+                    vertical(down) => { return home.move(0, down); }
                     open(item) => { root.open-item(item); }
                 }
-                for row in root.home-picks: PosterRow {
+                for row[i] in root.home-picks: PosterRow {
                     shelf: row;
+                    focus-request: home.focus-row == home.first-pick + i ? home.tick : -1;
+                    vertical(down) => { return home.move(home.first-pick + i, down); }
                     open(item) => { root.open-item(item); }
                 }
-                for row in root.board: PosterRow {
+                for row[i] in root.board: PosterRow {
                     shelf: row;
-                    near: self.y + self.height * 2 > -home.content-y && self.y - self.height < -home.content-y + home.visible-height;
+                    near: (self.y + self.height * 2 > -home.content-y && self.y - self.height < -home.content-y + home.visible-height) || home.focus-row == home.first-pick + root.home-picks.length + i;
+                    focus-request: home.focus-row == home.first-pick + root.home-picks.length + i ? home.tick : -1;
+                    vertical(down) => { return home.move(home.first-pick + root.home-picks.length + i, down); }
                     open(item) => { root.open-item(item); }
                 }
                 }
@@ -1056,7 +1302,7 @@ export component App inherits Window {
                     HorizontalLayout {
                         spacing: 12px;
                         alignment: start;
-                        IconButton { icon: Icons.back; size: 40px; clicked => { root.navigate(2); } }
+                        IconButton { icon: Icons.back; label: @tr("Voltar"); size: 40px; clicked => { root.navigate(2); } }
                         SectionTitle { text: @tr("Estatísticas"); vertical-alignment: center; }
                     }
                     HorizontalLayout {
@@ -1247,7 +1493,7 @@ export component App inherits Window {
                         }
                     }
                     Text { text: @tr("Velocidade da internet aprendida: ") + root.speed + @tr(". A \"Melhor combinação\" usa ela para evitar fontes que travam."); color: Theme.dim; wrap: word-wrap; }
-                    Switch { text: @tr("Se uma fonte falhar, tentar a próxima no mesmo idioma"); checked: root.auto-fallback; toggled => { root.set-auto-fallback(self.checked); } }
+                    Toggle { text: @tr("Se uma fonte falhar, tentar a próxima no mesmo idioma"); checked: root.auto-fallback; toggled => { root.set-auto-fallback(self.checked); } }
 
                     SectionTitle { text: @tr("Player"); }
                     HorizontalLayout {
@@ -1259,7 +1505,7 @@ export component App inherits Window {
                             selected(v) => { root.set-anime4k(self.current-index); }
                         }
                     }
-                    Switch {
+                    Toggle {
                         text: @tr("Decodificação por hardware");
                         checked: root.hardware-decoding;
                         toggled => { root.set-hardware-decoding(self.checked); }
@@ -1271,7 +1517,7 @@ export component App inherits Window {
                     }
 
                     SectionTitle { text: @tr("Vídeo e HDR"); }
-                    Switch { text: @tr("HDR direto para a tela (quando o Windows está em HDR)"); checked: root.hdr-passthrough; toggled => { root.set-hdr-passthrough(self.checked); } }
+                    Toggle { text: @tr("HDR direto para a tela (quando o Windows está em HDR)"); checked: root.hdr-passthrough; toggled => { root.set-hdr-passthrough(self.checked); } }
                     HorizontalLayout {
                         spacing: 12px;
                         Text { text: @tr("HDR numa tela comum (mapeamento de tons)"); color: Theme.text; vertical-alignment: center; }
@@ -1333,8 +1579,8 @@ export component App inherits Window {
                     }
 
                     SectionTitle { text: @tr("Integrações"); }
-                    Switch { text: @tr("Mostrar o que estou assistindo no Discord"); checked: root.discord; toggled => { root.set-discord(self.checked); } }
-                    Switch { text: @tr("Procurar atualizações"); checked: root.check-updates; toggled => { root.set-check-updates(self.checked); } }
+                    Toggle { text: @tr("Mostrar o que estou assistindo no Discord"); checked: root.discord; toggled => { root.set-discord(self.checked); } }
+                    Toggle { text: @tr("Procurar atualizações"); checked: root.check-updates; toggled => { root.set-check-updates(self.checked); } }
 
                     SectionTitle { text: @tr("Sobre"); }
                     Text { text: @tr("Stremio nativo ") + root.version + @tr(" — Slint + libmpv + stremio-core, sem navegador embutido nem Node.js."); color: Theme.dim; wrap: word-wrap; }
@@ -1343,10 +1589,15 @@ export component App inherits Window {
             }
 
             // Details
-            if root.page == 6: Rectangle {
+            if root.page == 6: detail := Rectangle {
                 y: 64px;
                 height: parent.height - 64px;
                 clip: true;
+                // Narrow window: the sources / episodes go below the info
+                // instead of covering it.
+                property <bool> side: root.streams-visible || root.detail-series;
+                property <bool> narrow: self.width < 900px;
+                property <length> info-height: self.narrow && self.side ? self.height * 0.4 : self.height;
                 Image {
                     source: root.detail-background;
                     width: parent.width;
@@ -1359,7 +1610,8 @@ export component App inherits Window {
                 // Info (left)
                 ScrollView {
                     x: 0;
-                    width: root.streams-visible || root.detail-series ? parent.width - 460px : parent.width;
+                    height: detail.info-height;
+                    width: detail.side && !detail.narrow ? parent.width - 460px : parent.width;
                     VerticalLayout {
                         padding: 32px;
                         spacing: 14px;
@@ -1391,8 +1643,10 @@ export component App inherits Window {
 
                 // Episodes (series, right) when no episode is open
                 if root.detail-series && !root.streams-visible: Rectangle {
-                    x: parent.width - 460px;
-                    width: 460px;
+                    x: detail.narrow ? 0 : parent.width - 460px;
+                    width: detail.narrow ? parent.width : 460px;
+                    y: detail.narrow ? detail.info-height : 0;
+                    height: parent.height - self.y;
                     background: Theme.overlay;
                     VerticalLayout {
                         padding: 16px;
@@ -1443,15 +1697,17 @@ export component App inherits Window {
 
                 // Sources (right)
                 if root.streams-visible: Rectangle {
-                    x: parent.width - 460px;
-                    width: 460px;
+                    x: detail.narrow ? 0 : parent.width - 460px;
+                    width: detail.narrow ? parent.width : 460px;
+                    y: detail.narrow ? detail.info-height : 0;
+                    height: parent.height - self.y;
                     background: Theme.overlay;
                     VerticalLayout {
                         padding: 16px;
                         spacing: 8px;
                         HorizontalLayout {
                             spacing: 8px;
-                            if root.detail-series: IconButton { icon: Icons.back; size: 32px; clicked => { root.close-streams(); } }
+                            if root.detail-series: IconButton { icon: Icons.back; label: @tr("Voltar"); size: 32px; clicked => { root.close-streams(); } }
                             Text { text: root.streams-title; color: Theme.text; font-size: 16px; font-weight: 700; vertical-alignment: center; overflow: elide; }
                         }
                         Flickable {
@@ -1823,8 +2079,8 @@ export component App inherits Window {
                 VerticalLayout {
                     spacing: 8px;
                     alignment: start;
-                    Switch { text: @tr("Informações técnicas"); checked: root.tech-visible; toggled => { root.toggle-tech(); } }
-                    Switch { text: @tr("X-Ray ao pausar (quem está em cena)"); checked: root.xray-on; toggled => { root.set-xray(self.checked); } }
+                    Toggle { text: @tr("Informações técnicas"); checked: root.tech-visible; toggled => { root.toggle-tech(); } }
+                    Toggle { text: @tr("X-Ray ao pausar (quem está em cena)"); checked: root.xray-on; toggled => { root.set-xray(self.checked); } }
                     Text { text: @tr("Repetir um trecho (A-B)"); color: Theme.text; font-weight: 700; }
                     HorizontalLayout {
                         spacing: 6px;
@@ -1889,7 +2145,7 @@ export component App inherits Window {
                         spacing: 4px;
                         for e in [{id: "sad", label: @tr("Triste")}, {id: "angry", label: @tr("Raiva")}, {id: "bored", label: @tr("Tédio")}, {id: "clap", label: @tr("Palmas")}]: Chip { text: e.label; clicked => { root.party-emote(e.id); } }
                     }
-                    Switch { text: @tr("Sala de cinema (poltronas e cortinas)"); checked: root.theater; toggled => { root.set-theater(self.checked); } }
+                    Toggle { text: @tr("Sala de cinema (poltronas e cortinas)"); checked: root.theater; toggled => { root.set-theater(self.checked); } }
                     Text { text: @tr("Seu avatar"); color: Theme.text; font-weight: 700; }
                     HorizontalLayout {
                         spacing: 12px;

@@ -249,6 +249,11 @@ fn play_source_after(group: usize, index: usize, tried: Vec<(usize, usize)>) {
 
 /// A source failed: the next one in the same language, when allowed (Settings).
 fn fail(message: &str) {
+    // Live TV: the channel's next programme.
+    if p(|p| p.live) && crate::live::fallback() {
+        settings::log(format!("[live] source failed ({message}); trying the channel's next one"));
+        return;
+    }
     let (source, mut tried, from_core) = p(|p| (p.source_at, p.tried.clone(), p.from_core));
     if let (Some(failed), true, true) = (source, from_core, settings::get().auto_fallback) {
         tried.push(failed);
@@ -637,6 +642,9 @@ pub fn tick() {
         }
         if p(|p| p.has_next) {
             play_next();
+            return;
+        }
+        if p(|p| p.live) && crate::live::programme_ended() {
             return;
         }
     }
