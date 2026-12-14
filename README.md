@@ -1,77 +1,81 @@
+**English** | [Português (Brasil)](README.pt-BR.md)
+
 # stremio-native
 
-The Stremio Fork desktop app as a native program for Windows, Linux and
-macOS: no browser engine, no HTML, no JavaScript, no local web server for the
-interface, and no Node.js. It replaces the old WebView shell
-(stremio-shell-ng), whose Windows, Linux and macOS apps it covers.
+The desktop app of the Stremio fork, for Windows, Linux and macOS. It's a native Rust program: no browser engine, no web interface and no Node.js. The interface is [Slint](https://slint.dev), the logic is stremio-core, the same as in the other apps, and video is played by mpv. Torrents are streamed inside the app, so you don't need a separate streaming server.
+
+It has the same features as the [web fork](https://github.com/batatinhafcbatatinha-pixel/stremio-web). Several of them use [stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen) when it's running, and everything still works without it.
 
 ## Install
 
 From [Releases](https://github.com/batatinhafcbatatinha-pixel/stremio-native/releases/latest):
 
-- **Windows (x64):** `stremio-native-windows-x64.zip`; extract it and open
-  `stremio-native.exe`. libmpv comes in the zip.
-- **Linux (x86_64):** `stremio-native-linux-x86_64.tar.gz`; extract it and run
-  `./install.sh` (puts it in `~/.local`, with a menu entry that also opens
-  `stremio://` links). Video needs the system's libmpv:
-  `sudo apt install libmpv2 libxkbcommon-x11-0` (Ubuntu/Debian), `sudo dnf install mpv-libs`
-  (Fedora), `sudo pacman -S mpv` (Arch).
-- **macOS (Apple Silicon, 11 or newer):** `stremio-native-macos-arm64.zip`;
-  extract it and drag `Stremio.app` to Applications. libmpv comes inside the
-  app. It is not signed by Apple: the first time, right click › Open (or
-  `xattr -dr com.apple.quarantine /Applications/Stremio.app`).
+- **Windows (x64):** extract `stremio-native-windows-x64.zip` and open `stremio-native.exe`. libmpv is included.
+- **Linux (x86_64):** extract `stremio-native-linux-x86_64.tar.gz` and run `./install.sh`. It installs to `~/.local` with a menu entry that also opens `stremio://` links. Video needs the system's libmpv: `sudo apt install libmpv2 libxkbcommon-x11-0` (Ubuntu/Debian), `sudo dnf install mpv-libs` (Fedora), `sudo pacman -S mpv` (Arch).
+- **macOS (Apple Silicon, 11 or newer):** extract `stremio-native-macos-arm64.zip` and drag `Stremio.app` to Applications. It isn't signed by Apple, so the first time, right click › Open (or run `xattr -dr com.apple.quarantine /Applications/Stremio.app`).
 
-A release is made by pushing a tag `v<version>` (the one in `Cargo.toml`);
-`.github/workflows/release.yml` builds the three packages and publishes them.
+It can sit next to an official Stremio install.
 
-### Beyond the shell (the web fork's features, natively)
+## X-Ray
 
-Same rules and services as the web and TV apps; the companion service is
-[stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen)
-(address in Settings), and everything works, more simply, without it.
+Pause and the people on screen show up with photo, actor and character. For animation you get the voice cast, plus the Brazilian dub when the audio is dubbed.
 
-| Feature | How |
-|---|---|
-| Scene frames on the seek bar and a strip of scenes when seeking by keys | Subgen's sprite sheets (`/sprites`); until they cover the video, or without Subgen, a hidden second mpv writes the frame (`frames.rs`) |
-| Skip recap, intro and credits; next episode from the credits | marks made here, Subgen (its marks, audio fingerprint detection, IntroDB), or TheIntroDB directly; marks can be set in the player (⋯ menu) and go to Subgen for the other devices (`segments.rs`) |
-| Technical panel, compatibility and HDR | mpv properties; tone mapping and HDR passthrough in Settings |
-| Speed 0.25–3×, seek step 1–30 s, A-B repeat, shortcuts you can change | `player.rs`, `shortcuts.rs` |
-| Subtitles from a file (dialog or drag and drop) or a link; AI subtitles | mpv `sub-add`; Subgen `/jobs` |
-| Audio and subtitle language remembered per series or film | `settings.json` |
-| Next source in the same language when one fails | `screens::next_source` (Settings switch) |
-| Live TV with what is on air, CH+/CH− | channel catalogs (type `tv`) of the installed addons; the fork's live TV addon (port 7862) is offered once (`live.rs`) |
-| Discover filters (year, length, IMDb rating, watched/library) | `screens.rs` |
-| Recommended for you, similar titles, more from the director | Cinemeta, the web's scoring (`taste.rs`) |
-| Lists: Favorites, Watch again, Gave up | `lists.rs` |
-| Library without an account (kept on this PC) | stremio-core's local profile |
-| Statistics | `stats.rs` |
-| Themes (Stremio's and the fork's, or one from an https link, the web's format) | `themes.rs`, `assets/themes.json`; also saved to the account's `interfaceTheme` |
-| Portuguese or English, from the system or Settings | Slint bundled translations (`translations/en`), the same file for the app's messages (`i18n.rs`) |
-| Watch together, cinema room with avatars and reactions | Subgen's party rooms over WebSocket, the web's look codes (`party.rs`, `avatar.rs`) |
-| X-Ray on pause | TVmaze / Wikidata cast, faces via Subgen `/xray/faces`; for animation the voices, with the Brazilian dub from the Dublagem Wiki (`xray.rs`) |
+![X-Ray on pause, in the TV app](docs/img/xray.jpg)
 
-## Build and run
+## Watch party
 
-Next to a clone of [stremio-mobile](https://github.com/batatinhafcbatatinha-pixel/stremio-mobile)
-(its `core` is this app's core, `../stremio-mobile/core`):
+Watch together with synced play, pause and position. The cinema room turns the video into a movie screen with everyone's avatar in a seat, Xbox 360 party style, with reactions.
 
-    .\package.ps1             # Windows: dist\stremio-native and the zip (downloads libmpv)
-    sh packaging/package.sh   # Linux, macOS (brew install mpv dylibbundler): dist/
-    stremio-native [magnet: | stremio://... | file.torrent | video file or URL]
+![Cinema room](docs/img/sala-de-cinema.jpg)
 
-libmpv is looked for next to the program, in the macOS app's `Frameworks`,
-in Homebrew's folder and then the system's.
-Linux build libraries (Ubuntu): `pkg-config libssl-dev libfontconfig1-dev
-libxkbcommon-dev libwayland-dev`.
+## Seek bar previews
 
-| | Data (settings, `mpv.conf`, log) | Cache (pictures, GL programs) |
+Frames over the seek bar, and a strip of scenes when you seek with the keyboard.
+
+![Scene strip](docs/img/faixa-de-cenas.jpg)
+
+## Themes
+
+Stremio's themes, the fork's (Cinema, AMOLED, Shinobi, Código, Vila da Folha) or one from a link. The choice is saved to your account.
+
+| Cinema | AMOLED |
+| --- | --- |
+| ![Cinema theme](docs/img/tema-cinema.jpg) | ![AMOLED theme](docs/img/tema-amoled.jpg) |
+
+## Everything else
+
+- Skip recap, intro and credits, and jump to the next episode from the credits. You can mark them yourself in the player.
+- Subtitles that stay in sync, subtitles made by people, from a file (drag and drop works) or a link, and AI subtitles.
+- Audio and subtitle language remembered per series or film.
+- Best match sorting for sources, and the next source in the same language when one fails.
+- Technical panel, HDR passthrough or tone mapping, speed from 0.25x to 3x, seek steps from 1 to 30 seconds, A-B repeat, frame by frame and shortcuts you can change.
+- Anime4K (modes A, B, C and their fast versions), hardware decoding and your own `mpv.conf`.
+- Miniplayer, picture in picture and fullscreen.
+- Live TV with what's on air and CH+/CH-.
+- Discover filters, recommendations, similar titles, more from the director, lists (Favorites, Watch again, Gave up), stats, and a library without an account.
+- `magnet:`, `stremio://`, `.torrent` files and video files open in the running window.
+- Tray icon, Discord Rich Presence, external player (VLC) and update check.
+- Portuguese or English, following the system or Settings.
+
+## Files
+
+| | Data (settings, `mpv.conf`, log) | Cache (pictures) |
 |---|---|---|
 | Windows | `%APPDATA%\stremio-native` | `%LOCALAPPDATA%\stremio-native` |
 | Linux | `~/.local/share/stremio-native` | `~/.cache/stremio-native` |
 | macOS | `~/Library/Application Support/stremio-native` | `~/Library/Caches/stremio-native` |
 
-Errors (torrent engine, core) go to `stremio-native.log` in the data folder;
-`STREMIO_MPV_LOG=<file>` also writes mpv's log, `STREMIO_TORRENT_LOG=<file>`
-librqbit's.
-`STREMIO_TIMING=1` logs when each startup step was reached, each image's
-load time and each addon's answer on a title page.
+Errors go to `stremio-native.log` in the data folder.
+
+## Build
+
+Clone [stremio-mobile](https://github.com/batatinhafcbatatinha-pixel/stremio-mobile) next to this folder (its `core` is this app's core), then:
+
+    .\package.ps1             # Windows: dist\stremio-native and the zip (downloads libmpv)
+    sh packaging/package.sh   # Linux, macOS (brew install mpv dylibbundler): dist/
+
+Linux build libraries (Ubuntu): `pkg-config libssl-dev libfontconfig1-dev libxkbcommon-dev libwayland-dev`.
+
+## Legal
+
+Unofficial project, not affiliated with Stremio or Smart Code. It doesn't host or distribute any content. What you watch comes from the addons you install, and how you use it is up to you. The screenshots show public domain films.
