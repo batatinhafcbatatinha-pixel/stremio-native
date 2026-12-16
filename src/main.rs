@@ -61,6 +61,8 @@ struct Video {
     renderer: Option<mpv::Renderer>,
     gl: Option<glow::Context>,
     mini: Option<MiniTarget>,
+    /// mpv's render context could not be made (no retry every frame).
+    failed: bool,
 }
 
 /// The mini player's place in the window (physical pixels, from the top left),
@@ -154,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mpv = player::create()?;
     settings::stage("mpv created");
-    let video = Rc::new(RefCell::new(Video { renderer: None, gl: None, mini: None }));
+    let video = Rc::new(RefCell::new(Video { renderer: None, gl: None, mini: None, failed: false }));
     {
         let mpv = mpv.clone();
         let video = video.clone();
@@ -164,23 +166,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 settings::stage("GL ready");
                 if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
                     let gl = unsafe { glow::Context::from_loader_function_cstr(|name| get_proc_address(name)) };
-                    let weak = weak.clone();
-                    // mpv has a new frame: ask Slint for a redraw, on its thread.
-                    let on_frame = Box::new(move || {
-                        let weak = weak.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(app) = weak.upgrade() {
-                                app.window().request_redraw();
-                            }
-                        });
-                    });
                     let mut video = video.borrow_mut();
-                    match mpv.renderer(get_proc_address, on_frame) {
-                        Ok(r) => video.renderer = Some(r),
-                        Err(e) => settings::log(format!("video: {e}")),
-                    }
                     video.gl = Some(gl);
-                    settings::stage("mpv renderer ready");
+                    // mpv's render context is made when a video first plays (below):
+                    // made here, it held the first frame back by about half a second.
+                    video.failed = false;
+                    VIDEO_READY.with(|r| r.set(false));
                 }
             }
             slint::RenderingState::BeforeRendering => {
@@ -189,7 +180,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return;
                 }
                 let mut video = video.borrow_mut();
-                let Video { renderer, gl, mini } = &mut *video;
+                if video.renderer.is_none() && !video.failed {
+                    if let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api {
+                        let weak = weak.clone();
+                        // mpv has a new frame: ask Slint for a redraw, on its thread.
+                        let on_frame = Box::new(move || {
+                            let weak = weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(app) = weak.upgrade() {
+                                    app.window().request_redraw();
+                                }
+                            });
+                        });
+                        match mpv.renderer(get_proc_address, on_frame) {
+                            Ok(r) => video.renderer = Some(r),
+                            Err(e) => {
+                                settings::log(format!("video: {e}"));
+                                video.failed = true;
+                            }
+                        }
+                        settings::stage("mpv renderer ready");
+                        VIDEO_READY.with(|r| r.set(true));
+                    }
+                }
+                let Video { renderer, gl, mini, .. } = &mut *video;
                 let (Some(renderer), Some(gl)) = (renderer.as_ref(), gl.as_ref()) else { return };
                 if !player::loaded() {
                     unsafe {
@@ -255,6 +269,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             slint::RenderingState::RenderingTeardown => {
                 let mut video = video.borrow_mut();
                 video.renderer.take();
+                VIDEO_READY.with(|r| r.set(false));
                 let target = video.mini.take();
                 if let (Some(gl), Some(target)) = (video.gl.as_ref(), target) {
                     unsafe {
@@ -412,6 +427,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 thread_local! {
     static FIRST_FRAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static UPDATE_PAGE: RefCell<String> = const { RefCell::new(String::new()) };
+    static VIDEO_READY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// mpv's render context exists (or could not be made). A file opened before
+/// it exists plays without picture, so `player::load` waits for it.
+pub fn video_ready() -> bool {
+    VIDEO_READY.with(|r| r.get())
 }
 
 fn show_window(app: &App) {

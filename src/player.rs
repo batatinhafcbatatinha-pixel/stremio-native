@@ -443,7 +443,21 @@ fn open(title: &str, detail: &str, from_core: bool, video: Option<String>, filen
 }
 
 fn load(gen: u64, url: String, torrent: Option<usize>, resume: Option<u64>) {
+    load_when_ready(gen, url, torrent, resume, Instant::now());
+}
+
+/// mpv's render context is made on the first frame drawn with the player open
+/// (see main.rs); a file opened before that would play without picture. Waits
+/// for it, at most a few seconds (a hidden window draws nothing).
+fn load_when_ready(gen: u64, url: String, torrent: Option<usize>, resume: Option<u64>, asked: Instant) {
     if GENERATION.load(Ordering::SeqCst) != gen {
+        return;
+    }
+    if !crate::video_ready() && asked.elapsed() < Duration::from_secs(3) {
+        if let Some(app) = app() {
+            app.window().request_redraw();
+        }
+        slint::Timer::single_shot(Duration::from_millis(16), move || load_when_ready(gen, url, torrent, resume, asked));
         return;
     }
     let Some(mpv) = mpv() else { return };
