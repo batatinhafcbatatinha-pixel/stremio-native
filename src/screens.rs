@@ -2,7 +2,7 @@
 //! user does on them back into core actions. Runs on the interface thread.
 
 use crate::streams::{self, Debrid, Sort, StreamInfo};
-use crate::{backend, images, integrations, player, settings, Addon, App, Choice, Episode, Item, Row, Source};
+use crate::{backend, images, integrations, player, settings, Addon, App, Choice, Credit, Episode, Item, Row, Source};
 use serde_json::Value;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
@@ -50,6 +50,7 @@ struct Detail {
 }
 
 struct RawSource {
+    external: bool,
     group: usize,
     index: usize,
     addon: String,
@@ -73,6 +74,7 @@ struct Screens {
     library_types: Vec<String>,
     discover_loaded: bool,
     remote_loaded: bool,
+    channel_filter_pending: bool,
     link_code: String,
     qr_url: String,
     /// Sources as shown (group, index), kept while addons still answer.
@@ -407,15 +409,44 @@ pub fn images_arrived() {
     let patch = |items: &ModelRc<Item>| {
         for i in 0..items.row_count() {
             if let Some(mut item) = items.row_data(i) {
+                let mut changed = false;
                 if urls.contains(&item.poster_url.to_string()) {
                     if let Some(img) = lookup(&item.poster_url) {
                         item.poster = img;
-                        items.set_row_data(i, item);
+                        changed = true;
                     }
+                }
+                if urls.contains(&item.background_url.to_string()) {
+                    if let Some(img) = lookup(&item.background_url) {
+                        item.background = img;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    items.set_row_data(i, item);
                 }
             }
         }
     };
+    let [hero_background, hero_logo] = HERO.with(|h| h.borrow().clone());
+    if urls.contains(&hero_background) {
+        app.set_hero_background(lookup(&hero_background).unwrap_or_default());
+    }
+    if urls.contains(&hero_logo) {
+        app.set_hero_logo(lookup(&hero_logo).unwrap_or_default());
+    }
+    for addons in [app.get_addons(), app.get_community_addons()] {
+        for i in 0..addons.row_count() {
+            if let Some(mut addon) = addons.row_data(i) {
+                if urls.contains(&addon.logo_url.to_string()) {
+                    if let Some(img) = lookup(&addon.logo_url) {
+                        addon.logo = img;
+                        addons.set_row_data(i, addon);
+                    }
+                }
+            }
+        }
+    }
     for rows in [app.get_board(), app.get_search_rows()] {
         for r in 0..rows.row_count() {
             if let Some(row) = rows.row_data(r) {
@@ -444,6 +475,7 @@ pub fn images_arrived() {
     patch(&app.get_continue_watching());
     patch(&app.get_discover_items());
     patch(&app.get_library());
+    patch(&app.get_suggestions());
     let [background, logo, poster] = s(|s| s.detail.images.clone());
     for url in &urls {
         if *url == background {
@@ -463,8 +495,34 @@ pub fn images_arrived() {
 
 // ---- Rows and grids ----
 
+/// Metahub (Cinemeta's images) serves a poster in several sizes: the small
+/// one is blurry on the screen at 150 px on a scaled display.
+fn sharp_poster(url: String) -> String {
+    if url.contains("images.metahub.space/poster/small/") {
+        url.replace("/poster/small/", "/poster/medium/")
+    } else {
+        url
+    }
+}
+
+/// A title's backdrop: its own, else Metahub's for an IMDb id (library
+/// items carry none).
+fn backdrop(v: &Value) -> String {
+    let own = text(v, "background");
+    if !own.is_empty() {
+        return own;
+    }
+    let id = text(v, "id");
+    if id.starts_with("tt") {
+        format!("https://images.metahub.space/background/medium/{id}/img")
+    } else {
+        String::new()
+    }
+}
+
 fn item(v: &Value, subtitle: &str) -> Item {
-    let poster = text(v, "poster");
+    let poster = sharp_poster(text(v, "poster"));
+    let background = backdrop(v);
     Item {
         id: text(v, "id").into(),
         kind: text(v, "type").into(),
@@ -472,6 +530,8 @@ fn item(v: &Value, subtitle: &str) -> Item {
         // Asked for by the poster itself when it is made (see Posters in app.slint).
         poster: s(|s| s.images.get(&poster).cloned()).unwrap_or_default(),
         poster_url: poster.into(),
+        background: s(|s| s.images.get(&background).cloned()).unwrap_or_default(),
+        background_url: background.into(),
         progress: (v.get("progress").and_then(Value::as_f64).unwrap_or(0.0) / 100.0) as f32,
         video_id: text(v, "videoId").into(),
         subtitle: subtitle.into(),
@@ -537,9 +597,18 @@ fn catalog_label(name: &str) -> String {
     }
 }
 
-/// A home row's title: "Popular - Movie" → "Filmes · Populares".
+/// A home row's title: "Popular - Movie" → "Filmes populares".
 fn row_title(raw: &str) -> String {
     let Some((name, kind)) = raw.rsplit_once(" - ") else { return catalog_label(raw) };
+    match (name, kind) {
+        ("Popular", "Movie" | "movie") => return crate::i18n::tr("Filmes populares"),
+        ("Popular", "Series" | "series") => return crate::i18n::tr("Séries em alta"),
+        ("Featured", "Movie" | "movie") => return crate::i18n::tr("Filmes em destaque"),
+        ("Featured", "Series" | "series") => return crate::i18n::tr("Séries em destaque"),
+        ("New", "Movie" | "movie") => return crate::i18n::tr("Novos filmes"),
+        ("New", "Series" | "series") => return crate::i18n::tr("Novas séries"),
+        _ => {}
+    }
     let kind = match kind {
         "Movie" | "movie" => crate::i18n::tr("Filmes"),
         "Series" | "series" => crate::i18n::tr("Séries"),
@@ -614,7 +683,7 @@ fn with_cached_items(mut view: Value) -> Value {
     view
 }
 
-/// Once every row answered, they are kept for the next start (only what a poster needs).
+/// Once every row answered, they are kept for the next start (posters and the featured preview).
 fn save_board(view: &Value) {
     let catalogs = view["catalogs"].as_array().cloned().unwrap_or_default();
     if catalogs.is_empty() || catalogs.iter().any(|c| matches!(text(c, "state").as_str(), "loading" | "idle")) {
@@ -625,7 +694,7 @@ fn save_board(view: &Value) {
     }
     let keep = |item: &Value| {
         let mut small = serde_json::Map::new();
-        for key in ["id", "type", "name", "poster"] {
+        for key in ["id", "type", "name", "poster", "background", "description", "logo", "genres", "releaseInfo", "imdbRating"] {
             if let Some(v) = item.get(key) {
                 small.insert(key.into(), v.clone());
             }
@@ -659,14 +728,84 @@ pub fn show_cached_board() {
     let new = rows(&serde_json::json!({ "catalogs": catalogs }));
     if !new.is_empty() {
         app.set_splash(false);
+        set_hero(&app, &saved);
         app.set_board(model(new));
         settings::stage("home from cache");
     }
 }
 
+thread_local! {
+    /// The home banner's backdrop and logo addresses.
+    static HERO: RefCell<[String; 2]> = RefCell::new([String::new(), String::new()]);
+}
+
+/// Short Portuguese synopses shared by the banner and detail page.
+/// Keep the addon's text for titles outside the editorial selection.
+fn synopsis(meta: &Value, field: &str) -> String {
+    static PT: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../translations/pt-BR-synopses.json")).expect("Portuguese synopses")
+    });
+    if !crate::i18n::english() {
+        if let Some(copy) = PT.get(text(meta, "id")).and_then(Value::as_str) {
+            return copy.to_owned();
+        }
+    }
+    text(meta, field)
+}
+
+/// Alternate movies and series from the loaded shelves, avoiding duplicate posters.
+fn suggestions(rows: &[Row]) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    let mut picks = Vec::new();
+    for i in 0..12 {
+        for row in rows {
+            if let Some(item) = row.items.row_data(i) {
+                if matches!(item.kind.as_str(), "movie" | "series") && !item.poster_url.is_empty()
+                    && seen.insert(item.id.to_string()) {
+                    picks.push(item);
+                    if picks.len() == 16 { return picks; }
+                }
+            }
+        }
+    }
+    picks
+}
+
+/// The home banner: the first title of the board with its own backdrop and a
+/// description (Cinemeta's catalogs carry both), still until the board changes.
+fn set_hero(app: &App, view: &Value) {
+    let first = view["catalogs"].as_array().into_iter().flatten().flat_map(|c| c["items"].as_array().into_iter().flatten()).find(|i| {
+        !text(i, "background").is_empty() && !text(i, "description").is_empty()
+    });
+    let Some(meta) = first else { return };
+    if app.get_hero_item().id.as_str() == text(meta, "id") {
+        return;
+    }
+    let background = text(meta, "background");
+    let logo = text(meta, "logo");
+    HERO.with(|h| *h.borrow_mut() = [background.clone(), logo.clone()]);
+    app.set_hero_item(item(meta, ""));
+    app.set_hero_description(synopsis(meta, "description").into());
+    let mut info = Vec::new();
+    let year = text(meta, "releaseInfo").trim_end_matches(['–', '-', ' ']).to_owned();
+    if !year.is_empty() {
+        info.push(year);
+    }
+    let genres: Vec<String> = meta["genres"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).take(3).map(genre_label).collect();
+    if !genres.is_empty() {
+        info.push(genres.join(", "));
+    }
+    app.set_hero_info(info.join("  ·  ").into());
+    app.set_hero_rating(text(meta, "imdbRating").into());
+    with_priority(0, || {
+        app.set_hero_background(image(&background, 1080));
+        app.set_hero_logo(image(&logo, 240));
+    });
+}
+
 fn refresh_board() {
     let Some(app) = app() else { return };
-    let view = backend::view("board");
+    let view = backend::home_board();
     save_board(&view);
     let view = with_cached_items(view);
     let new = rows(&view);
@@ -679,7 +818,9 @@ fn refresh_board() {
         app.set_splash(false);
         crate::settings::stage("home rows");
     }
+    app.set_suggestions(model(suggestions(&new)));
     sync_rows(app.get_board(), new, |m| app.set_board(m));
+    set_hero(&app, &view);
     if count > s(|s| s.board_loaded) {
         s(|s| s.board_loaded = count);
         backend::load_range("board", 0, count);
@@ -865,7 +1006,8 @@ pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
     app.set_detail_info("".into());
     app.set_detail_genres("".into());
     app.set_detail_description("".into());
-    app.set_detail_people("".into());
+    app.set_detail_credits(model(vec![]));
+    app.set_detail_rating("".into());
     app.set_sources(model(vec![]));
     app.set_episodes(model(vec![]));
     app.set_seasons(model(vec![]));
@@ -920,6 +1062,15 @@ fn date(rfc3339: &str) -> String {
     if parts.len() == 3 { format!("{}/{}/{}", parts[2], parts[1], parts[0]) } else { String::new() }
 }
 
+fn episode_label(video: &Value) -> String {
+    let (season, number, title) = (text(video, "season"), text(video, "episode"), text(video, "title"));
+    if title.is_empty() || title == format!("Episode {number}") || title == format!("Episódio {number}") {
+        crate::i18n::trf("Temporada {} · Episódio {}", &[&season, &number])
+    } else {
+        format!("T{season}E{number} · {title}")
+    }
+}
+
 fn show_episodes() {
     let Some(app) = app() else { return };
     let (videos, season, selected) = s(|s| (s.detail.videos.clone(), s.detail.season, String::new()));
@@ -938,16 +1089,26 @@ fn show_episodes() {
         .map(|v| {
             let id = text(v, "id");
             Episode {
-                title: { let t = text(v, "title"); if t.is_empty() { crate::i18n::trf("Episódio {}", &[&text(v, "episode")]) } else { t } }.into(),
+                title: {
+                    let t = text(v, "title");
+                    let number = text(v, "episode");
+                    if number.is_empty() { t }
+                    else if t.is_empty() || t == format!("Episode {number}") || t == format!("Episódio {number}") {
+                        crate::i18n::trf("Episódio {}", &[&number])
+                    } else { format!("{number}. {t}") }
+                }.into(),
                 number: v.get("episode").and_then(Value::as_i64).unwrap_or(0) as i32,
                 released: date(&text(v, "released")).into(),
-                overview: text(v, "overview").replace('\n', " ").into(),
+                overview: synopsis(v, "overview").replace('\n', " ").into(),
                 selected: id == selected,
                 watched: watched.contains(&id),
                 id: id.into(),
             }
         })
         .collect();
+    let common_date = episodes.first().filter(|first| episodes.len() > 1 && episodes.iter().all(|e| e.released == first.released));
+    app.set_season_date(common_date.map(|e| e.released.clone()).unwrap_or_default());
+    app.set_next_episode(episodes.iter().position(|e| !e.watched).unwrap_or(0) as i32);
     app.set_episodes(model(episodes));
 }
 
@@ -968,31 +1129,28 @@ fn refresh_details() {
         app.set_detail_title(title.clone().into());
         let mut info = Vec::new();
         for key in ["releaseInfo", "runtime"] {
-            let t = text(meta, key);
+            let t = text(meta, key).trim_end_matches(['–', '-', ' ']).to_owned();
             if !t.is_empty() {
                 info.push(t);
             }
         }
-        let rating = text(meta, "imdbRating");
-        if !rating.is_empty() {
-            info.push(format!("IMDb {rating}"));
-        }
+        app.set_detail_rating(text(meta, "imdbRating").into());
         app.set_detail_info(info.join("  ·  ").into());
         let list = |key: &str| unescape(&meta[key].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "));
         let genres: Vec<String> = meta["genres"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(genre_label).collect();
         app.set_detail_genres(unescape(&genres.join(", ")).into());
-        app.set_detail_description(text(meta, "description").into());
-        let mut people = Vec::new();
+        app.set_detail_description(synopsis(meta, "description").into());
+        let mut credits = Vec::new();
         for (key, label) in [("directors", "Direção"), ("writers", "Roteiro"), ("cast", "Elenco")] {
             let names = list(key);
             if !names.is_empty() {
-                people.push(format!("{}: {names}", crate::i18n::tr(label)));
+                credits.push(Credit { label: crate::i18n::tr(label).into(), names: names.into() });
             }
         }
-        app.set_detail_people(people.join("\n").into());
+        app.set_detail_credits(model(credits));
         let images = [text(meta, "background"), text(meta, "logo"), text(meta, "poster")];
         with_priority(0, || {
-            app.set_detail_background(image(&images[0], 720));
+            app.set_detail_background(image(&images[0], 1080));
             app.set_detail_logo(image(&images[1], 200));
             app.set_detail_poster(image(&images[2], 400));
         });
@@ -1023,7 +1181,7 @@ fn refresh_details() {
             show_episodes();
         }
         let streams_title = match selected.as_ref().and_then(|sel| videos.iter().find(|v| text(v, "id") == *sel)) {
-            Some(v) if series => format!("T{}E{} · {}", text(v, "season"), text(v, "episode"), text(v, "title")),
+            Some(v) if series => episode_label(v),
             _ => crate::i18n::tr("Fontes"),
         };
         app.set_streams_title(streams_title.into());
@@ -1056,7 +1214,7 @@ fn refresh_details() {
             let name = text(st, "name");
             let description = text(st, "description");
             let torrent = text(st, "kind") == "torrent";
-            sources.push(RawSource { group: g, index: i, addon: addon.clone(), info: StreamInfo::parse(&name, &description, torrent), name, description });
+            sources.push(RawSource { external: text(st, "kind") == "external", group: g, index: i, addon: addon.clone(), info: StreamInfo::parse(&name, &description, torrent), name, description });
         }
     }
     let mut addons: Vec<String> = sources.iter().map(|r| r.addon.clone()).collect();
@@ -1064,9 +1222,9 @@ fn refresh_details() {
     let mut seen = std::collections::HashSet::new();
     addons.retain(|a| seen.insert(a.clone()));
     let status = if loading > 0 {
-        crate::i18n::trf("Buscando fontes em {} addon(s)…", &[&loading.to_string()])
+        crate::i18n::tr("Procurando fontes…")
     } else if sources.is_empty() && view["selectedVideoId"].is_string() {
-        "Nenhuma fonte encontrada nos seus addons.".into()
+        crate::i18n::tr("Nenhuma fonte encontrada nos seus addons.")
     } else {
         String::new()
     };
@@ -1156,11 +1314,25 @@ pub fn show_sources() {
             .map(|i| {
                 let r = chosen[i];
                 Source {
+                    external: r.external,
+                    service: match r.name.as_str() {
+                        n if n.starts_with("HBO") => "HBO".into(),
+                        "Amazon Video" | "Amazon Prime Video" => "prime".into(),
+                        n if n.starts_with("Universal+") => "U+".into(),
+                        n => addon_initials(n),
+                    },
                     group: r.group as i32,
                     index: r.index as i32,
                     addon: r.addon.clone().into(),
                     name: r.name.replace('\n', " ").into(),
-                    description: r.description.clone().into(),
+                    description: match r.description.trim() {
+                        "Subscription" => crate::i18n::tr("Assinatura"),
+                        "Rent, Buy" | "Buy, Rent" => crate::i18n::tr("Alugar ou comprar"),
+                        "Rent" => crate::i18n::tr("Alugar"),
+                        "Buy" => crate::i18n::tr("Comprar"),
+                        "Free" => crate::i18n::tr("Grátis"),
+                        _ => r.description.clone(),
+                    }.into(),
                     badges: if not_ready(i) {
                         format!("{}  ·  {}", badges(&r.info), crate::i18n::tr("Não está pronto no serviço")).into()
                     } else if too_big(i) {
@@ -1168,7 +1340,7 @@ pub fn show_sources() {
                     } else {
                         badges(&r.info).into()
                     },
-                    best: Some(i) == best && infos.len() > 1,
+                    best: !r.external && Some(i) == best && infos.len() > 1,
                     torrent: r.info.torrent,
                     debrid: r.info.debrid == Some(Debrid::Cached),
                 }
@@ -1198,7 +1370,7 @@ pub fn filter_addon(index: i32) {
 pub fn detail_labels(video: Option<&str>) -> (String, String) {
     s(|s| {
         let episode = video.and_then(|id| s.detail.videos.iter().find(|v| text(v, "id") == id)).map(|v| {
-            format!("T{}E{} · {}", text(v, "season"), text(v, "episode"), text(v, "title"))
+            episode_label(v)
         });
         (s.detail.title.clone(), episode.unwrap_or_default())
     })
@@ -1247,6 +1419,8 @@ pub fn plain_item(id: &str, kind: &str, name: &str, poster: &str, subtitle: &str
         name: name.into(),
         poster: s(|s| s.images.get(poster).cloned()).unwrap_or_default(),
         poster_url: poster.into(),
+        background: Image::default(),
+        background_url: SharedString::default(),
         progress: 0.0,
         video_id: SharedString::default(),
         subtitle: subtitle.into(),
@@ -1268,39 +1442,109 @@ pub fn detail_runtime_ms() -> Option<u64> {
 
 // ---- Addons ----
 
+fn addon_initials(name: &str) -> SharedString {
+    name.split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .flat_map(char::to_uppercase)
+        .collect::<String>()
+        .into()
+}
+
+fn addon_name(addon: &Value) -> SharedString {
+    let name = text(addon, "name");
+    if !crate::i18n::english() && name == "Local Files (without catalog support)" {
+        return "Arquivos locais".into();
+    }
+    name.into()
+}
+
+fn addon_description(addon: &Value) -> SharedString {
+    let description = text(addon, "description").replace('\n', " ");
+    if !crate::i18n::english() {
+        let name = text(addon, "name");
+        match name.as_str() {
+            "WatchHub" if description.starts_with("Find where to stream") => return "Veja onde assistir a filmes e séries por assinatura, aluguel ou compra.".into(),
+            "Public Domain Movies" if description.starts_with("Torrents for public domain") => return "Mais de 500 filmes em domínio público disponíveis por torrent.".into(),
+            "Local Files (without catalog support)" if description.starts_with("Local add-on") => return "Reproduza torrents e arquivos MP4, MKV ou AVI deste computador.".into(),
+            _ => {}
+        }
+        let localized = match description.trim().trim_end_matches('.') {
+            "The official addon for movie and series catalogs" => "Catálogos oficiais de filmes e séries.",
+            "Watch your favourite YouTube channels ad-free and get notified when they upload new videos" => "Assista aos seus canais favoritos sem anúncios e receba avisos de novos vídeos.",
+            "The official add-on for subtitles from OpenSubtitles" => "Legendas em vários idiomas para filmes e séries.",
+            "Subtitles for various languages" => "Legendas em vários idiomas.",
+            "Local add-on for discovering local files and supporting torrent files" => "Encontre arquivos locais e abra torrents.",
+            "Find where to watch movies and TV shows in a legally and convenient way. Allows you to choose from a great many streaming services, such as Netflix, Hulu, iTunes, Amazon and many others. Supports many countries" => "Veja onde assistir a filmes e séries nos serviços disponíveis no seu país.",
+            "The official addon for movie and series catalogs. Contains a list of public domain movies" => "Catálogo de filmes em domínio público.",
+            "OpenSubtitles v3 Addon for Stremio" => "Legendas do OpenSubtitles para filmes e séries.",
+            "Free public domain movies" => "Filmes gratuitos em domínio público.",
+            _ => return description.into(),
+        };
+        return localized.into();
+    }
+    description.into()
+}
+
+pub fn channel_addons() {
+    s(|s| s.channel_filter_pending = true);
+    navigate(ADDONS);
+}
+
 pub fn refresh_addons() {
     let Some(app) = app() else { return };
-    let installed = backend::view("installed_addons");
+    let installed = backend::installed_addons();
     let list: Vec<Addon> = installed["addons"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|a| Addon {
-            name: text(a, "name").into(),
-            description: text(a, "description").replace('\n', " ").into(),
+            initials: addon_initials(&addon_name(a)),
+            name: addon_name(a),
+            description: addon_description(a),
             url: text(a, "transportUrl").into(),
-            version: "".into(),
-            installed: true,
+            version: text(a, "version").into(),
+            logo: image(&text(a, "logo"), 96),
+            logo_url: text(a, "logo").into(),
             removable: !a["protected"].as_bool().unwrap_or(false),
         })
         .collect();
     app.set_addons(model(list));
     let remote = backend::remote_addons_view();
     if remote.is_object() {
+        if s(|s| s.channel_filter_pending) && app.get_page() == ADDONS {
+            if let Some(types) = remote["types"].as_array().filter(|t| !t.is_empty()) {
+                s(|s| s.channel_filter_pending = false);
+                if let Some(index) = types.iter().position(|t| t["label"] == "tv" || t["label"] == "channel") {
+                    backend::remote_addons_type(index);
+                }
+            }
+        }
         app.set_addon_types(model(choices(&remote["types"])));
         let community: Vec<Addon> = remote["items"]
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|a| a["installed"] != true)
             .map(|a| Addon {
-                name: text(a, "name").into(),
-                description: text(a, "description").replace('\n', " ").into(),
+                initials: addon_initials(&addon_name(a)),
+                name: addon_name(a),
+                description: addon_description(a),
                 url: text(a, "url").into(),
                 version: text(a, "version").into(),
-                installed: a["installed"].as_bool().unwrap_or(false),
+                logo: image(&text(a, "logo"), 96),
+                logo_url: text(a, "logo").into(),
                 removable: false,
             })
             .collect();
+        let message = if !community.is_empty() { "" }
+            else if remote["loading"] == true { "Carregando addons…" }
+            else if remote["failed"] == true { "Não foi possível carregar os addons." }
+            else if remote["types"].as_array().into_iter().flatten().any(|t| {
+                t["selected"] == true && matches!(t["label"].as_str(), Some("tv" | "channel"))
+            }) { "Nenhum addon de canais disponível." }
+            else { "Nenhum outro addon disponível nesta categoria." };
+        app.set_addon_status(crate::i18n::tr(message).into());
         app.set_community_addons(model(community));
     }
 }

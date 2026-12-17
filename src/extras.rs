@@ -282,7 +282,9 @@ fn list_chips(selected: usize) -> Vec<Choice> {
         .iter()
         .enumerate()
         .map(|(i, (key, label))| {
-            let count = if key.is_empty() { String::new() } else { format!(" ({})", lists.get(key).len()) };
+            // A count only when there is something to count.
+            let n = if key.is_empty() { 0 } else { lists.get(key).len() };
+            let count = if n == 0 { String::new() } else { format!(" ({n})") };
             Choice { label: format!("{}{count}", tr(label)).into(), selected: i == selected }
         })
         .collect()

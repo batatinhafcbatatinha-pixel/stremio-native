@@ -483,6 +483,11 @@ fn wire(app: &App) {
     app.on_library_type(screens::library_type);
 
     // Details
+    app.on_save_suggestion(|item| {
+        if !backend::save_suggestion(&item.id, &item.kind) {
+            screens::toast(&i18n::tr("Título indisponível. Tente novamente."));
+        }
+    });
     app.on_toggle_library(backend::toggle_library);
     app.on_select_season(screens::select_season);
     app.on_select_episode(|e| screens::select_episode(&e));
@@ -521,7 +526,8 @@ fn wire(app: &App) {
 
     // Addons
     app.on_install_addon(|url| screens::install_addon(&url));
-    app.on_install_community(|i| backend::install_remote(i.max(0) as usize));
+    app.on_channel_addons(screens::channel_addons);
+    app.on_install_community(|url| backend::install_remote(&url));
     app.on_addon_type(|i| backend::remote_addons_type(i.max(0) as usize));
     app.on_uninstall_addon(|url| backend::uninstall_addon(&url));
     app.on_open_addon_page(|url| integrations::open_in_browser(&url));

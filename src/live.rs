@@ -70,7 +70,7 @@ pub fn open() {
     if catalogs.is_empty() {
         l(|s| s.rows.clear());
         if let Some(app) = app() {
-            app.set_live_status(crate::i18n::tr("Nenhum addon de canais instalado. Instale um addon com catálogo de TV (tipo \"tv\") em Addons.").into());
+            app.set_live_status(crate::i18n::tr("Adicione um catálogo de canais para assistir à TV ao vivo.").into());
             app.set_live_rows(slint::ModelRc::new(slint::VecModel::from(vec![])));
         }
         return;

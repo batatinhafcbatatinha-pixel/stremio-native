@@ -32,6 +32,31 @@ fn path(resource: &str, kind: &str, id: &str) -> Value {
     json!({ "resource": resource, "type": kind, "id": id, "extra": [] })
 }
 
+/// The shared mobile view strips artwork and descriptions from previews.
+/// Keep the first complete preview in the desktop board cache for the banner.
+pub fn home_board() -> Value {
+    let mut board = view("board");
+    let _ = runtime::with_model(|model| {
+        for page in model.board.catalogs.iter().flatten() {
+            let Some(Loadable::Ready(items)) = &page.content else { continue };
+            let Some(hero) = items.iter().find(|m| m.background.is_some() && m.description.as_deref().is_some_and(|d| !d.is_empty())) else { continue };
+            for row in board["catalogs"].as_array_mut().into_iter().flatten() {
+                let previews = row["items"].as_array_mut().into_iter().flatten();
+                if let Some(item) = previews.into_iter().find(|i| i["id"] == hero.id && i["type"] == hero.r#type) {
+                    item["background"] = json!(hero.background);
+                    item["logo"] = json!(hero.logo);
+                    item["description"] = json!(hero.description);
+                    item["releaseInfo"] = json!(hero.release_info);
+                    item["imdbRating"] = json!(hero.links.iter().find(|l| l.category == "imdb").map(|l| &l.name));
+                    item["genres"] = json!(hero.links.iter().filter(|l| l.category.eq_ignore_ascii_case("genres")).map(|l| &l.name).collect::<Vec<_>>());
+                    return;
+                }
+            }
+        }
+    });
+    board
+}
+
 pub fn load_board() {
     dispatch(json!({"action": "Load", "args": {"model": "CatalogsWithExtra", "args": {"type": null, "extra": []}}}), Some("board"));
 }
@@ -94,6 +119,18 @@ pub fn ended() {
 
 pub fn unload_player() {
     dispatch(json!({"action": "Unload"}), Some("player"));
+}
+
+/// Save the original preview so the library retains its artwork and metadata.
+pub fn save_suggestion(id: &str, kind: &str) -> bool {
+    let preview = runtime::with_model(|model| {
+        model.board.catalogs.iter().flatten().find_map(|page| match &page.content {
+            Some(Loadable::Ready(items)) => items.iter().find(|m| m.id == id && m.r#type == kind).cloned(),
+            _ => None,
+        })
+    });
+    let Ok(Some(preview)) = preview else { return false };
+    runtime::dispatch_action(None, Action::Ctx(ActionCtx::AddToLibrary(preview))).is_ok()
 }
 
 /// Adds or removes the details page's title from the library.
@@ -266,6 +303,21 @@ fn hex(bytes: &[u8; 20]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Include the installed version, which the mobile view omits.
+pub fn installed_addons() -> Value {
+    runtime::with_model(|model| {
+        let addons: Vec<Value> = model.ctx.profile.addons.iter().map(|a| json!({
+            "name": a.manifest.name,
+            "description": a.manifest.description,
+            "logo": a.manifest.logo,
+            "transportUrl": a.transport_url.as_str(),
+            "version": a.manifest.version.to_string(),
+            "protected": a.flags.protected,
+        })).collect();
+        json!({ "addons": addons })
+    }).unwrap_or(Value::Null)
+}
+
 /// Addons to install (the official collection and community), by type.
 pub fn load_remote_addons() {
     let _ = runtime::dispatch_action(Some(AppModelField::RemoteAddons), Action::Load(ActionLoad::CatalogWithFilters(None)));
@@ -280,7 +332,7 @@ pub fn remote_addons_view() -> Value {
             .iter()
             .filter_map(|page| match &page.content {
                 Some(Loadable::Ready(items)) => Some(items.iter().map(|d| json!({
-                    "name": d.manifest.name, "description": d.manifest.description,
+                    "logo": d.manifest.logo, "name": d.manifest.name, "description": d.manifest.description,
                     "url": d.transport_url.as_str(), "version": d.manifest.version.to_string(),
                     "installed": installed.contains(&d.transport_url.as_str()),
                 }))),
@@ -289,6 +341,8 @@ pub fn remote_addons_view() -> Value {
             .flatten()
             .collect();
         json!({
+            "loading": r.catalog.iter().any(|page| matches!(page.content, Some(Loadable::Loading))),
+            "failed": r.catalog.iter().any(|page| matches!(page.content, Some(Loadable::Err(_)))),
             "types": r.selectable.types.iter().map(|t| json!({"label": t.r#type, "selected": t.selected})).collect::<Vec<_>>(),
             "items": items,
         })
@@ -304,7 +358,7 @@ pub fn remote_addons_type(index: usize) {
     }
 }
 
-pub fn install_remote(index: usize) {
+pub fn install_remote(url: &str) {
     let descriptor = runtime::with_model(|model| {
         model
             .remote_addons
@@ -315,7 +369,7 @@ pub fn install_remote(index: usize) {
                 _ => None,
             })
             .flatten()
-            .nth(index)
+            .find(|addon| addon.transport_url.as_str() == url)
             .cloned()
     });
     if let Ok(Some(descriptor)) = descriptor {

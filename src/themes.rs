@@ -33,22 +33,22 @@ pub struct Palette {
 
 impl Default for Palette {
     /// This app's own look: a dark cinema, neutral blacks that let the posters
-    /// and backdrops carry the color, one warm accent kept for the main action
+    /// and backdrops carry the color, a violet accent kept for the main action
     /// and progress.
     fn default() -> Self {
         Palette {
-            bg: rgb(0x0b, 0x0b, 0x0c),
-            panel: rgb(0x15, 0x15, 0x17),
-            raised: rgb(0x20, 0x20, 0x23),
-            hover: rgb(0x2c, 0x2c, 0x30),
-            accent: rgb(0xf2, 0xb3, 0x3d),
-            accent_text: rgb(0x16, 0x12, 0x0a),
-            text: rgb(0xf4, 0xf2, 0xee),
-            dim: rgb(0xab, 0xa8, 0xa2),
+            bg: rgb(0x10, 0x10, 0x14),
+            panel: rgb(0x18, 0x18, 0x1e),
+            raised: rgb(0x22, 0x22, 0x2a),
+            hover: rgb(0x2d, 0x2d, 0x37),
+            accent: rgb(0x7b, 0x5b, 0xf5),
+            accent_text: rgb(0xff, 0xff, 0xff),
+            text: rgb(0xf3, 0xf2, 0xf7),
+            dim: rgb(0xb3, 0xb1, 0xbd),
             good: rgb(0x4c, 0xc9, 0x8a),
             warn: rgb(0xf2, 0xb3, 0x3d),
             overlay: Color::from_argb_u8(0xeb, 0x11, 0x11, 0x13),
-            radius: 6.0,
+            radius: 8.0,
             light: false,
             curtain: rgb(0x7a, 0x14, 0x24),
             seat: rgb(0x5b, 0x1a, 0x2a),

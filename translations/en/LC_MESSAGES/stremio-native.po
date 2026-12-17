@@ -1037,3 +1037,144 @@ msgstr "Addon"
 
 msgid "Todos os addons"
 msgstr "All addons"
+
+msgid "Filmes populares"
+msgstr "Popular movies"
+
+msgid "Séries em alta"
+msgstr "Trending series"
+
+msgid "Filmes em destaque"
+msgstr "Featured movies"
+
+msgid "Séries em destaque"
+msgstr "Featured series"
+
+msgid "Novos filmes"
+msgstr "New movies"
+
+msgid "Novas séries"
+msgstr "New series"
+
+msgid "Instalar por URL"
+msgstr "Install from URL"
+
+msgid "Perfil de convidado"
+msgstr "Guest profile"
+
+msgid "Entre para sincronizar sua biblioteca."
+msgstr "Sign in to sync your library."
+
+msgid "Mais informações"
+msgstr "More info"
+
+msgid "Ocultar fontes"
+msgstr "Hide sources"
+
+msgid "Procurando fontes…"
+msgstr "Finding streams…"
+
+msgid "Velocidade estimada: "
+msgstr "Estimated speed: "
+
+msgid "Título indisponível. Tente novamente."
+msgstr "Title unavailable. Please try again."
+
+msgid "Sugestões para sua biblioteca"
+msgstr "Suggestions for your library"
+
+msgid "Tema personalizado"
+msgstr "Custom theme"
+
+msgid "Adicionar tema"
+msgstr "Add theme"
+
+msgid "Assinatura"
+msgstr "Subscription"
+
+msgid "Alugar ou comprar"
+msgstr "Rent or buy"
+
+msgid "Alugar"
+msgstr "Rent"
+
+msgid "Comprar"
+msgstr "Buy"
+
+msgid "Grátis"
+msgstr "Free"
+
+msgid "Melhor combinação"
+msgstr "Best match"
+
+msgid "Nenhuma fonte encontrada nos seus addons."
+msgstr "No streams found in your addons."
+
+msgid "Sua biblioteca"
+msgstr "Your library"
+
+msgid "Salve filmes e séries com o botão +."
+msgstr "Save movies and series with the + button."
+
+msgid "Adicione títulos pelo menu de cada filme ou série."
+msgstr "Add titles from the menu on a movie or series."
+
+msgid "Escolha o que assistir depois"
+msgstr "Choose what to watch later"
+
+msgid "Descobrir addons"
+msgstr "Discover addons"
+
+msgid "Filmes e séries para salvar"
+msgstr "Movies and series to save"
+
+msgid "Adicione um catálogo de canais para assistir à TV ao vivo."
+msgstr "Add a channel catalog to watch live TV."
+
+msgid "Ver addons de canais"
+msgstr "Browse TV addons"
+
+msgid "Ver episódio {}"
+msgstr "View episode {}"
+
+msgid "Abrir {}"
+msgstr "Open {}"
+
+msgid "Filtros"
+msgstr "Filters"
+
+msgid "Intervalo de avanço e retrocesso"
+msgstr "Skip interval"
+
+msgid "Aumenta a nitidez das animações."
+msgstr "Sharpen animated content."
+
+msgid "Tentar outra fonte no mesmo idioma"
+msgstr "Try another stream in the same language"
+
+msgid "Marcar como assistido"
+msgstr "Mark as watched"
+
+msgid "Marcar como não assistido"
+msgstr "Mark as unwatched"
+
+msgid "Temporada {} · Episódio {}"
+msgstr "Season {} · Episode {}"
+
+msgid "Nenhum outro addon disponível nesta categoria."
+msgstr "No additional addons available in this category."
+
+msgid "Se você tem o endereço de um addon de canais, use Instalar por URL."
+msgstr "If you have a TV addon address, choose Install from URL."
+
+msgid "Carregando addons…"
+msgstr "Loading addons…"
+
+msgid "Não foi possível carregar os addons."
+msgstr "Could not load addons."
+
+msgid "Addons de canais"
+msgstr "TV channel addons"
+
+msgid "Nenhum addon de canais disponível."
+msgstr "No TV channel addons available."

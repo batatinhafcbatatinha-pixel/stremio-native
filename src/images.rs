@@ -50,8 +50,9 @@ pub fn forget() {
 }
 
 /// A poster that came into view.
+/// Twice the size it is drawn at: sharp on scaled (HiDPI) screens.
 pub fn want_poster(url: &str) {
-    want(url, 222, 2);
+    want(url, 444, 2);
 }
 
 async fn work() {
