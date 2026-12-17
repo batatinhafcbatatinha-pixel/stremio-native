@@ -10,7 +10,7 @@ use crate::{backend, frames, integrations, languages, mpv::Mpv, settings, torren
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +30,9 @@ struct Subs {
     candidates: Arc<Mutex<Vec<Candidate>>>,
     synced: Vec<Synced>,
     unsynced: Vec<Candidate>,
+    /// The candidates are offered as they are, for the languages with none in sync:
+    /// while the speech is still being measured (after a while), when it cannot be,
+    /// and once the check is over.
     no_speech: bool,
     status: String,
     lang: String,
@@ -200,6 +203,37 @@ pub fn create() -> Result<Rc<Mpv>, String> {
     let mpv = Rc::new(mpv);
     MPV.with(|m| *m.borrow_mut() = Some(mpv.clone()));
     Ok(mpv)
+}
+
+/// "#RRGGBBAA" or "#RRGGBB" (the account's colours) to mpv's "#AARRGGBB".
+fn mpv_color(color: &str) -> Option<String> {
+    let hex = color.trim().trim_start_matches('#').to_ascii_uppercase();
+    if !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    match hex.len() {
+        8 => Some(format!("#{}{}", &hex[6..], &hex[..6])),
+        6 => Some(format!("#FF{hex}")),
+        _ => None,
+    }
+}
+
+/// The account's subtitle size, height and colours (shared with the TV, web
+/// and phone apps) on mpv's text subtitles. A visible background draws a box
+/// behind the lines, in place of the outline.
+pub fn apply_subtitle_style() {
+    let Some(mpv) = mpv() else { return };
+    let style = crate::extras::subtitle_style();
+    mpv.set_string("sub-scale", &format!("{:.2}", style.size.clamp(25, 400) as f64 / 100.0));
+    mpv.set_string("sub-pos", &(100 - style.offset.clamp(0, 100)).to_string());
+    if let Some(text) = mpv_color(&style.text) {
+        mpv.set_string("sub-color", &text);
+    }
+    let background = mpv_color(&style.background).filter(|c| !c.starts_with("#00"));
+    mpv.set_string("sub-border-style", if background.is_some() { "opaque-box" } else { "outline-and-shadow" });
+    if let Some(border) = background.or_else(|| mpv_color(&style.outline)) {
+        mpv.set_string("sub-border-color", &border);
+    }
 }
 
 pub fn set_anime4k(mode: &str) {
@@ -464,6 +498,7 @@ fn load_when_ready(gen: u64, url: String, torrent: Option<usize>, resume: Option
     mpv.set_string("start", &resume.map(|ms| format!("{:.1}", ms as f64 / 1000.0)).unwrap_or_else(|| "none".into()));
     mpv.set_string("speed", "1");
     mpv.set_string("sub-delay", "0");
+    apply_subtitle_style();
     mpv.set_string("ab-loop-a", "no");
     mpv.set_string("ab-loop-b", "no");
     mpv.set_flag("pause", false);
@@ -1317,8 +1352,9 @@ fn rebuild_subtitle_menu() {
     for (_, l, _) in &embedded {
         add(l.clone());
     }
+    let in_sync = synced_languages();
     if no_speech {
-        for c in &unsynced {
+        for c in unsynced.iter().filter(|c| !in_sync.contains(&languages::key(&c.lang))) {
             add(languages::key(&c.lang));
         }
     }
@@ -1354,7 +1390,7 @@ fn rebuild_subtitle_menu() {
             id: id.into(),
         });
     }
-    if no_speech {
+    if no_speech && !in_sync.contains(&lang) {
         for c in unsynced.iter().filter(|c| languages::key(&c.lang) == lang).take(20) {
             let id = format!("u:{}", c.url);
             tracks.push(Track { selected: chosen == id, label: languages::name(&c.lang).into(), detail: format!("{} · {}", c.origin, tr("sem ajuste automático")).into(), id: id.into() });
@@ -1443,9 +1479,16 @@ fn subtitle_dir() -> PathBuf {
 
 enum SubUpdate {
     Status(String),
-    Synced(Vec<Synced>, bool),
+    /// Those in sync so far, every candidate, and whether the check is over.
+    Synced(Vec<Synced>, Vec<Candidate>, bool),
     NoSpeech(Vec<Candidate>),
+    /// The speech is still being measured (a torrent can take minutes): the candidates as they are meanwhile.
+    Waiting(Vec<Candidate>),
 }
+
+/// When the subtitles are offered as they are while the speech is measured: once
+/// the addons have had a moment to answer. Those in sync replace them later.
+const UNSYNCED_AFTER: Duration = Duration::from_secs(3);
 
 fn post(gen: u64, update: SubUpdate) {
     let _ = slint::invoke_from_event_loop(move || {
@@ -1463,6 +1506,23 @@ fn start_subtitles(duration_ms: i64) {
     let service = settings::get().subgen_url;
     let dir = subtitle_dir().join(gen.to_string());
     on_subtitles(SubUpdate::Status(tr("Alinhando as legendas à fala do vídeo…")));
+    {
+        let candidates = candidates.clone();
+        crate::runtime().spawn(async move {
+            // Until the addons have answered (a minute at most).
+            for _ in 0..20 {
+                tokio::time::sleep(UNSYNCED_AFTER).await;
+                if GENERATION.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                let all = candidates.lock().unwrap().clone();
+                if !all.is_empty() {
+                    post(gen, SubUpdate::Waiting(all));
+                    return;
+                }
+            }
+        });
+    }
     crate::runtime().spawn(async move {
         let stale = || GENERATION.load(Ordering::SeqCst) != gen;
         // A torrent playing here is read fastest by the app itself: Subgen
@@ -1500,7 +1560,7 @@ fn start_subtitles(duration_ms: i64) {
             let mut all = humans.clone();
             all.extend(candidates.lock().unwrap().iter().cloned());
             let synced = checker.check(&all).await;
-            post(gen, SubUpdate::Synced(synced, round == 7));
+            post(gen, SubUpdate::Synced(synced, all, round == 7));
             tokio::time::sleep(Duration::from_secs(15)).await;
         }
     });
@@ -1509,15 +1569,35 @@ fn start_subtitles(duration_ms: i64) {
 fn on_subtitles(update: SubUpdate) {
     match update {
         SubUpdate::Status(status) => p(|p| p.subs.status = status),
-        SubUpdate::NoSpeech(candidates) => p(|p| {
-            p.subs.no_speech = true;
-            p.subs.unsynced = candidates;
-            p.subs.status = tr("Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar).");
-        }),
-        SubUpdate::Synced(synced, done) => {
+        SubUpdate::NoSpeech(candidates) => {
+            p(|p| {
+                p.subs.no_speech = true;
+                p.subs.unsynced = candidates;
+                p.subs.status = tr("Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar).");
+            });
+            pick_unsynced();
+        }
+        SubUpdate::Waiting(candidates) => {
+            // Only when nothing is in sync yet and the speech has not failed already.
+            if p(|p| !p.subs.synced.is_empty() || p.subs.no_speech) {
+                return;
+            }
+            p(|p| {
+                p.subs.no_speech = true;
+                p.subs.unsynced = candidates;
+                p.subs.status = tr("Ainda medindo a fala do vídeo: por enquanto as legendas aparecem sem ajuste automático.");
+            });
+            pick_unsynced();
+        }
+        SubUpdate::Synced(synced, all, done) => {
             let count = synced.len();
             p(|p| {
                 p.subs.synced = synced;
+                p.subs.unsynced = all;
+                // Over: languages where nothing fit keep their subtitles as they are.
+                if done {
+                    p.subs.no_speech = true;
+                }
                 p.subs.status = match (count, done) {
                     (0, true) => tr("Nenhuma legenda dos addons encaixou neste vídeo."),
                     (0, false) => tr("Alinhando as legendas à fala do vídeo…"),
@@ -1536,14 +1616,43 @@ fn on_subtitles(update: SubUpdate) {
                         .map(|s| s.path.clone())
                 });
                 if let Some(path) = best {
-                    p(|p| p.subs.lang = preferred.clone());
-                    select_subtitle(&format!("s:{}", path.display()));
-                    p(|p| p.subs.user_chose = false);
+                    let id = format!("s:{}", path.display());
+                    if p(|p| p.subs.chosen != id) {
+                        p(|p| p.subs.lang = preferred.clone());
+                        select_subtitle(&id);
+                        p(|p| p.subs.user_chose = false);
+                    }
                 }
+            }
+            if done {
+                pick_unsynced();
             }
         }
     }
     rebuild_subtitle_menu();
+}
+
+/// Languages with a subtitle in sync: their unchecked ones are not offered.
+fn synced_languages() -> HashSet<String> {
+    p(|p| p.subs.synced.iter().map(|s| s.lang.clone()).collect())
+}
+
+/// With nothing chosen yet, the first unchecked subtitle in the account's
+/// language (one in sync replaces it when it comes, unless the user picks).
+fn pick_unsynced() {
+    if p(|p| p.subs.user_chose || !p.subs.chosen.is_empty()) {
+        return;
+    }
+    let preferred = preferred_language();
+    if synced_languages().contains(&preferred) {
+        return;
+    }
+    let first = p(|p| p.subs.unsynced.iter().find(|c| languages::key(&c.lang) == preferred).map(|c| c.url.clone()));
+    if let Some(url) = first {
+        p(|p| p.subs.lang = preferred.clone());
+        select_subtitle(&format!("u:{url}"));
+        p(|p| p.subs.user_chose = false);
+    }
 }
 
 /// Opens a details page source in VLC (a torrent through this app's engine).

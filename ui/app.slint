@@ -972,6 +972,21 @@ export component App inherits Window {
     callback load-theme-link(string);
     in property <int> seek-step: 10;
     callback set-seek-step(int);
+    // The account's subtitle look (Settings > Legendas) and its preview.
+    in-out property <int> sub-size: 100;
+    in-out property <int> sub-offset: 5;
+    in property <[string]> sub-text-names;
+    in property <[string]> sub-back-names;
+    in property <[string]> sub-outline-names;
+    in property <int> sub-text-index;
+    in property <int> sub-back-index;
+    in property <int> sub-outline-index;
+    in property <color> sub-text-color: white;
+    in property <color> sub-back-color: transparent;
+    in property <color> sub-outline-color: black;
+    callback set-sub-size(int);
+    callback set-sub-offset(int);
+    callback set-sub-color(string, int);
     in property <bool> auto-fallback: true;
     callback set-auto-fallback(bool);
     in property <[string]> tone-mappings;
@@ -1515,6 +1530,73 @@ export component App inherits Window {
                         Text { text: @tr("Pulo dos botões e das setas: ") + root.seek-step + @tr(" s"); color: Theme.text; vertical-alignment: center; width: 260px; }
                         Slider { minimum: 1; maximum: 30; value: root.seek-step; changed(v) => { root.set-seek-step(round(v)); } }
                     }
+
+                    SectionTitle { text: @tr("Legendas"); }
+                    // A line of subtitles drawn as mpv draws it (its default text is
+                    // 55 px of a 720 px picture at 100%), following every change.
+                    HorizontalLayout {
+                        alignment: start;
+                        Rectangle {
+                            width: 480px;
+                            height: 270px;
+                            border-radius: Theme.radius;
+                            clip: true;
+                            background: @linear-gradient(180deg, #6b8fb5 0%, #c9b48a 55%, #4e5b3a 100%);
+                            Rectangle {
+                                property <bool> boxed: root.sub-back-color.alpha > 0;
+                                width: preview-text.preferred-width + 10px;
+                                height: preview-text.preferred-height;
+                                x: (parent.width - self.width) / 2;
+                                y: parent.height - self.height - parent.height * root.sub-offset / 100;
+                                background: root.sub-back-color;
+                                preview-text := Text {
+                                    x: 5px;
+                                    text: @tr("A legenda vai ficar assim");
+                                    color: root.sub-text-color;
+                                    font-size: 270px * 55 / 720 * root.sub-size / 100;
+                                    font-weight: 600;
+                                    stroke: root.sub-outline-color;
+                                    stroke-width: parent.boxed ? 0px : 2px;
+                                    stroke-style: outside;
+                                }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Tamanho: ") + root.sub-size + "%"; color: Theme.text; vertical-alignment: center; width: 260px; }
+                        Slider {
+                            minimum: 50; maximum: 250; value: root.sub-size;
+                            // The preview follows the drag; the account is saved on release.
+                            changed(v) => { root.sub-size = round(v / 5) * 5; }
+                            released(v) => { root.set-sub-size(round(v / 5) * 5); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Altura: ") + root.sub-offset + "%"; color: Theme.text; vertical-alignment: center; width: 260px; }
+                        Slider {
+                            minimum: 0; maximum: 50; value: root.sub-offset;
+                            changed(v) => { root.sub-offset = round(v); }
+                            released(v) => { root.set-sub-offset(round(v)); }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Cor"); color: Theme.text; vertical-alignment: center; width: 260px; }
+                        ComboBox { model: root.sub-text-names; current-index: root.sub-text-index; selected => { root.set-sub-color("text", self.current-index); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Fundo"); color: Theme.text; vertical-alignment: center; width: 260px; }
+                        ComboBox { model: root.sub-back-names; current-index: root.sub-back-index; selected => { root.set-sub-color("background", self.current-index); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text { text: @tr("Contorno"); color: Theme.text; vertical-alignment: center; width: 260px; }
+                        ComboBox { model: root.sub-outline-names; current-index: root.sub-outline-index; selected => { root.set-sub-color("outline", self.current-index); } }
+                    }
+                    Text { text: @tr("Vale para a conta: a TV, o celular e o app web usam o mesmo."); color: Theme.dim; wrap: word-wrap; }
 
                     SectionTitle { text: @tr("Vídeo e HDR"); }
                     Toggle { text: @tr("HDR direto para a tela (quando o Windows está em HDR)"); checked: root.hdr-passthrough; toggled => { root.set-hdr-passthrough(self.checked); } }

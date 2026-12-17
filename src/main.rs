@@ -619,6 +619,9 @@ fn wire(app: &App) {
         }
     });
     app.on_set_auto_fallback(|on| settings::update(|s| s.auto_fallback = on));
+    app.on_set_sub_size(extras::set_sub_size);
+    app.on_set_sub_offset(extras::set_sub_offset);
+    app.on_set_sub_color(|kind, index| extras::set_sub_color(&kind, index));
     app.on_set_tone_mapping(extras::set_tone_mapping);
     app.on_set_hdr_passthrough(extras::set_hdr_passthrough);
     app.on_refresh_compat(extras::refresh_settings);

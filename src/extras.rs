@@ -150,6 +150,8 @@ thread_local! {
 
 /// The account's settings changed: a theme chosen on another device is followed.
 pub fn account_changed() {
+    subtitle_style_to_ui();
+    crate::player::apply_subtitle_style();
     let ctx = backend::view("ctx");
     let theme = ctx["settingsAll"]["interfaceTheme"].as_str().unwrap_or("").to_owned();
     let last = LAST_ACCOUNT_THEME.with(|l| l.borrow().clone());
@@ -406,4 +408,105 @@ pub fn show_stats() {
     ));
     let top_items: Vec<Item> = data.top.iter().map(|e| plain_item(&e.id, &e.kind, &e.name, e.poster.as_deref().unwrap_or(""), &stats::format_hours(e.watched_ms as f64 / 3_600_000.0))).collect();
     app.set_stats_top(model_of(if top_items.is_empty() { vec![] } else { vec![row(&tr("Mais assistidos"), top_items)] }));
+}
+
+// ---- Subtitle look (the account's: the same on the TV, web and phone) ----
+
+/// Size and height in %, colours as "#RRGGBBAA".
+pub struct SubtitleStyle {
+    pub size: i64,
+    pub offset: i64,
+    pub text: String,
+    pub background: String,
+    pub outline: String,
+}
+
+pub fn subtitle_style() -> SubtitleStyle {
+    let ctx = backend::view("ctx");
+    let s = &ctx["settingsAll"];
+    let text = |key: &str, default: &str| s[key].as_str().unwrap_or(default).to_owned();
+    SubtitleStyle {
+        size: s["subtitlesSize"].as_i64().unwrap_or(100),
+        offset: s["subtitlesOffset"].as_i64().unwrap_or(5),
+        text: text("subtitlesTextColor", "#FFFFFFFF"),
+        background: text("subtitlesBackgroundColor", "#00000000"),
+        outline: text("subtitlesOutlineColor", "#000000FF"),
+    }
+}
+
+const TEXT_COLORS: [(&str, &str); 6] =
+    [("#FFFFFFFF", "Branco"), ("#FFFF00FF", "Amarelo"), ("#00FFFFFF", "Ciano"), ("#00FF00FF", "Verde"), ("#FF8800FF", "Laranja"), ("#000000FF", "Preto")];
+const BACKGROUND_COLORS: [(&str, &str); 4] =
+    [("#00000000", "Nenhum"), ("#00000080", "Preto translúcido"), ("#000000FF", "Preto"), ("#FFFFFF80", "Branco translúcido")];
+const OUTLINE_COLORS: [(&str, &str); 3] = [("#000000FF", "Preto"), ("#00000000", "Nenhum"), ("#FFFFFFFF", "Branco")];
+
+fn colors(kind: &str) -> &'static [(&'static str, &'static str)] {
+    match kind {
+        "background" => &BACKGROUND_COLORS,
+        "outline" => &OUTLINE_COLORS,
+        _ => &TEXT_COLORS,
+    }
+}
+
+/// "#rgb…" in any case, with or without alpha, as "#RRGGBBAA".
+fn full_color(value: &str) -> String {
+    let hex = value.trim().to_ascii_uppercase();
+    if hex.len() == 7 { format!("{hex}FF") } else { hex }
+}
+
+fn slint_color(value: &str) -> slint::Color {
+    let hex = full_color(value);
+    let byte = |i: usize| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()).unwrap_or(255);
+    slint::Color::from_argb_u8(byte(7), byte(1), byte(3), byte(5))
+}
+
+/// The settings' subtitle rows and preview follow the account.
+pub fn subtitle_style_to_ui() {
+    let Some(app) = app() else { return };
+    let style = subtitle_style();
+    let names = |kind: &str, current: &str| {
+        let list = colors(kind);
+        let index = list.iter().position(|(v, _)| *v == full_color(current));
+        let mut labels: Vec<SharedString> = list.iter().map(|(_, l)| SharedString::from(tr(l))).collect();
+        // A colour chosen on another device that is not listed stays shown.
+        if index.is_none() {
+            labels.push(tr("Personalizada").into());
+        }
+        (slint::ModelRc::new(slint::VecModel::from(labels)), index.unwrap_or(list.len()) as i32)
+    };
+    let (text_names, text_index) = names("text", &style.text);
+    let (back_names, back_index) = names("background", &style.background);
+    let (outline_names, outline_index) = names("outline", &style.outline);
+    app.set_sub_text_names(text_names);
+    app.set_sub_text_index(text_index);
+    app.set_sub_back_names(back_names);
+    app.set_sub_back_index(back_index);
+    app.set_sub_outline_names(outline_names);
+    app.set_sub_outline_index(outline_index);
+    app.set_sub_size(style.size as i32);
+    app.set_sub_offset(style.offset as i32);
+    app.set_sub_text_color(slint_color(&style.text));
+    app.set_sub_back_color(slint_color(&style.background));
+    app.set_sub_outline_color(slint_color(&style.outline));
+}
+
+pub fn set_sub_size(size: i32) {
+    backend::update_settings(serde_json::json!({ "subtitlesSize": size.clamp(25, 400) }));
+}
+
+pub fn set_sub_offset(offset: i32) {
+    backend::update_settings(serde_json::json!({ "subtitlesOffset": offset.clamp(0, 100) }));
+}
+
+/// A colour picked in one of the three lists ("text", "background", "outline").
+pub fn set_sub_color(kind: &str, index: i32) {
+    let Some((value, _)) = colors(kind).get(index.max(0) as usize) else { return };
+    let key = match kind {
+        "background" => "subtitlesBackgroundColor",
+        "outline" => "subtitlesOutlineColor",
+        _ => "subtitlesTextColor",
+    };
+    let mut changes = serde_json::Map::new();
+    changes.insert(key.to_owned(), serde_json::Value::from(*value));
+    backend::update_settings(serde_json::Value::Object(changes));
 }

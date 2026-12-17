@@ -591,6 +591,9 @@ msgstr "Aligning the subtitles to the video's speech…"
 msgid "Não deu para medir a fala deste vídeo: as legendas aparecem sem ajuste automático (use o atraso se precisar)."
 msgstr "The speech of this video could not be measured: subtitles are shown without automatic timing (use the delay if needed)."
 
+msgid "Ainda medindo a fala do vídeo: por enquanto as legendas aparecem sem ajuste automático."
+msgstr "Still measuring the video's speech: for now subtitles are shown without automatic timing."
+
 msgid "Nenhuma legenda dos addons encaixou neste vídeo."
 msgstr "No addon subtitle fits this video."
 
@@ -869,3 +872,51 @@ msgstr "This programme did not open; going to the channel's next one…"
 
 msgid "Buscar"
 msgstr "Search"
+
+msgid "A legenda vai ficar assim"
+msgstr "A line of subtitles looks like this"
+
+msgid "Tamanho: "
+msgstr "Size: "
+
+msgid "Altura: "
+msgstr "Height: "
+
+msgid "Fundo"
+msgstr "Background"
+
+msgid "Contorno"
+msgstr "Outline"
+
+msgid "Vale para a conta: a TV, o celular e o app web usam o mesmo."
+msgstr "Saved to the account: the TV, phone and web apps use the same."
+
+msgid "Branco"
+msgstr "White"
+
+msgid "Amarelo"
+msgstr "Yellow"
+
+msgid "Ciano"
+msgstr "Cyan"
+
+msgid "Verde"
+msgstr "Green"
+
+msgid "Laranja"
+msgstr "Orange"
+
+msgid "Preto"
+msgstr "Black"
+
+msgid "Preto translúcido"
+msgstr "Translucent black"
+
+msgid "Branco translúcido"
+msgstr "Translucent white"
+
+msgid "Nenhum"
+msgstr "None"
+
+msgid "Personalizada"
+msgstr "Custom"
