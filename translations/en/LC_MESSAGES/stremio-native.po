@@ -920,3 +920,120 @@ msgstr "None"
 
 msgid "Personalizada"
 msgstr "Custom"
+
+msgid "Esta lista está vazia"
+msgstr "This list is empty"
+
+msgid "Nada na biblioteca ainda"
+msgstr "Nothing in the library yet"
+
+msgid "Use os botões da página de um título para pôr ele aqui."
+msgstr "Use the buttons on a title's page to put it here."
+
+msgid "Use o botão \"Biblioteca\" na página de um título para guardar ele aqui."
+msgstr "Use the \"Library\" button on a title's page to keep it here."
+
+msgid "Sem conta, ela fica só neste PC. Entre na conta para trazer a sua e sincronizar."
+msgstr "Without an account it stays on this PC. Log in to bring yours and keep it in sync."
+
+msgid "Explorar títulos"
+msgstr "Discover titles"
+
+msgid "Entrar na conta"
+msgstr "Log in"
+
+msgid "A biblioteca, os addons e os ajustes vão para a TV, o celular e o app web."
+msgstr "The library, addons and settings go to the TV, phone and web apps."
+
+msgid "Entre para levar a biblioteca, os addons e os ajustes para a TV, o celular e o app web."
+msgstr "Log in to take the library, addons and settings to the TV, phone and web apps."
+
+msgid "Ou pelo celular, sem digitar a senha aqui:"
+msgstr "Or with your phone, without typing the password here:"
+
+msgid "Tema de um link"
+msgstr "Theme from a link"
+
+msgid "Um arquivo de tema (.json) de qualquer endereço."
+msgstr "A theme file (.json) from any address."
+
+msgid "Anime4K"
+msgstr "Anime4K"
+
+msgid "Deixa animações mais nítidas; pesado na GPU."
+msgstr "Sharper animation; heavy on the GPU."
+
+msgid "Pulo dos botões e das setas"
+msgstr "Skip of the buttons and arrow keys"
+
+msgid "Tamanho"
+msgstr "Size"
+
+msgid "Altura"
+msgstr "Height"
+
+msgid "Distância da borda de baixo do vídeo."
+msgstr "Distance from the bottom edge of the video."
+
+msgid "Mede a fala do vídeo para alinhar as legendas a ela. Sem ele, o próprio app mede; enquanto isso, as legendas aparecem como vieram."
+msgstr "Measures the video's speech to line the subtitles up with it. Without it the app measures it itself; meanwhile the subtitles show as they came."
+
+msgid "Quando o Windows está em HDR."
+msgstr "When Windows is in HDR."
+
+msgid "HDR numa tela comum"
+msgstr "HDR on a regular screen"
+
+msgid "Mapeamento de tons."
+msgstr "Tone mapping."
+
+msgid "Compatibilidade"
+msgstr "Compatibility"
+
+msgid "Voltar aos atalhos padrão"
+msgstr "Back to the default shortcuts"
+
+msgid "Slint + libmpv + stremio-core, sem navegador embutido nem Node.js."
+msgstr "Slint + libmpv + stremio-core, with no embedded browser or Node.js."
+
+msgid "Dados"
+msgstr "Data"
+
+msgid "Favorito"
+msgstr "Favourite"
+
+msgid "Favoritar"
+msgstr "Add to favourites"
+
+msgid "Tipo"
+msgstr "Type"
+
+msgid "Catálogo"
+msgstr "Catalog"
+
+msgid "Gênero"
+msgstr "Genre"
+
+msgid "Populares"
+msgstr "Popular"
+
+msgid "Novidades"
+msgstr "New"
+
+msgid "Destaques"
+msgstr "Featured"
+
+msgid "Mais vistos"
+msgstr "Top"
+
+msgid "Assistir"
+msgstr "Watch"
+
+msgid "Ordem"
+msgstr "Order"
+
+msgid "Addon"
+msgstr "Addon"
+
+msgid "Todos os addons"
+msgstr "All addons"

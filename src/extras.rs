@@ -93,6 +93,37 @@ fn apply_theme(id: &str, json: &str) {
     t.set_seat(p.seat);
     t.set_stage(p.stage);
     t.set_light(p.light);
+    window_theme(&app, p.light);
+}
+
+/// The window's title bar follows the theme: dark, in the page's own color
+/// (Windows draws it white otherwise). False while the window does not exist yet.
+pub fn window_theme(app: &crate::App, light: bool) -> bool {
+    use slint::winit_030::{winit, WinitWindowAccessor};
+    let bg = app.global::<crate::Theme>().get_bg();
+    app.window().with_winit_window(|w: &winit::window::Window| {
+        w.set_theme(Some(if light { winit::window::Theme::Light } else { winit::window::Theme::Dark }));
+        #[cfg(windows)]
+        {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = w.window_handle() else { return };
+            let RawWindowHandle::Win32(win32) = handle.as_raw() else { return };
+            let hwnd = win32.hwnd.get() as *mut std::ffi::c_void;
+            type SetAttribute = unsafe extern "system" fn(*mut std::ffi::c_void, u32, *const std::ffi::c_void, u32) -> i32;
+            // SAFETY: dwmapi's documented signature; the values outlive the calls.
+            unsafe {
+                let Ok(dwm) = libloading::Library::new("dwmapi.dll") else { return };
+                let Ok(set) = dwm.get::<SetAttribute>(b"DwmSetWindowAttribute\0") else { return };
+                // DWMWA_USE_IMMERSIVE_DARK_MODE
+                let dark: i32 = if light { 0 } else { 1 };
+                set(hwnd, 20, &dark as *const i32 as *const _, 4);
+                // DWMWA_CAPTION_COLOR (Windows 11), a COLORREF: 0x00BBGGRR.
+                let caption: u32 = u32::from(bg.red()) | (u32::from(bg.green()) << 8) | (u32::from(bg.blue()) << 16);
+                set(hwnd, 35, &caption as *const u32 as *const _, 4);
+            }
+        }
+    })
+    .is_some()
 }
 
 /// The theme also goes to the account (interfaceTheme), as on the web and TV.

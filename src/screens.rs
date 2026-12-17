@@ -486,11 +486,68 @@ fn kind_label(kind: &str) -> String {
         "tv" => "TV".into(),
         "anime" => "Anime".into(),
         "other" => crate::i18n::tr("Outros"),
+        "All" | "all" => crate::i18n::tr("Todos"),
         other => {
             let mut c = other.chars();
             c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
         }
     }
+}
+
+/// Cinemeta's genres in the interface's language (they come in English).
+pub fn genre_label(genre: &str) -> String {
+    if crate::i18n::english() {
+        return genre.to_owned();
+    }
+    let pt = match genre {
+        "Action" => "Ação",
+        "Adventure" => "Aventura",
+        "Animation" => "Animação",
+        "Biography" => "Biografia",
+        "Comedy" => "Comédia",
+        "Documentary" => "Documentário",
+        "Family" => "Família",
+        "Fantasy" => "Fantasia",
+        "Game-Show" => "Game show",
+        "History" => "História",
+        "Horror" => "Terror",
+        "Music" => "Música",
+        "Mystery" => "Mistério",
+        "News" => "Notícias",
+        "Reality-TV" => "Reality show",
+        "Sci-Fi" => "Ficção científica",
+        "Sport" => "Esporte",
+        "Talk-Show" => "Talk show",
+        "Thriller" => "Suspense",
+        "War" => "Guerra",
+        "Western" => "Faroeste",
+        other => return other.to_owned(),
+    };
+    pt.to_owned()
+}
+
+/// A catalog's name in the interface's language: "Popular", "New", "Featured".
+fn catalog_label(name: &str) -> String {
+    match name {
+        "Popular" => crate::i18n::tr("Populares"),
+        "New" => crate::i18n::tr("Novidades"),
+        "Featured" => crate::i18n::tr("Destaques"),
+        "Top" => crate::i18n::tr("Mais vistos"),
+        other => other.to_owned(),
+    }
+}
+
+/// A home row's title: "Popular - Movie" → "Filmes · Populares".
+fn row_title(raw: &str) -> String {
+    let Some((name, kind)) = raw.rsplit_once(" - ") else { return catalog_label(raw) };
+    let kind = match kind {
+        "Movie" | "movie" => crate::i18n::tr("Filmes"),
+        "Series" | "series" => crate::i18n::tr("Séries"),
+        "Channel" | "channel" => crate::i18n::tr("Canais"),
+        "Tv" | "TV" | "tv" => "TV".to_owned(),
+        other => other.to_owned(),
+    };
+    format!("{kind} · {}", catalog_label(name))
 }
 
 fn rows(view: &Value) -> Vec<Row> {
@@ -501,7 +558,7 @@ fn rows(view: &Value) -> Vec<Row> {
         .map(|c| {
             let state = text(c, "state");
             let items: Vec<Item> = c.get("items").and_then(Value::as_array).into_iter().flatten().map(|i| item(i, "")).collect();
-            Row { title: text(c, "title").into(), items: model(items), loading: state == "loading" || state == "idle", failed: state == "error" }
+            Row { title: row_title(&text(c, "title")).into(), items: model(items), loading: state == "loading" || state == "idle", failed: state == "error" }
         })
         .collect()
 }
@@ -686,7 +743,7 @@ pub fn refresh_discover() {
         .map(|(c, label)| {
             // Two addons with a "Popular": say whose each one is.
             let repeated = labels.iter().filter(|l| *l == label).count() > 1;
-            let label = if repeated { format!("{label} · {}", catalog_addon(c)) } else { label.clone() };
+            let label = if repeated { format!("{} · {}", catalog_label(label), catalog_addon(c)) } else { catalog_label(label) };
             Choice { label: label.into(), selected: c["selected"].as_bool().unwrap_or(false) }
         })
         .collect();
@@ -695,7 +752,7 @@ pub fn refresh_discover() {
         .as_array()
         .into_iter()
         .flatten()
-        .map(|c| Choice { label: text(c, "label").into(), selected: c["selected"].as_bool().unwrap_or(false) })
+        .map(|c| Choice { label: genre_label(&text(c, "label")).into(), selected: c["selected"].as_bool().unwrap_or(false) })
         .collect();
     app.set_discover_genres(model(genres));
     let filters = s(|s| s.filters);
@@ -922,7 +979,8 @@ fn refresh_details() {
         }
         app.set_detail_info(info.join("  ·  ").into());
         let list = |key: &str| unescape(&meta[key].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "));
-        app.set_detail_genres(list("genres").into());
+        let genres: Vec<String> = meta["genres"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).map(genre_label).collect();
+        app.set_detail_genres(unescape(&genres.join(", ")).into());
         app.set_detail_description(text(meta, "description").into());
         let mut people = Vec::new();
         for (key, label) in [("directors", "Direção"), ("writers", "Roteiro"), ("cast", "Elenco")] {

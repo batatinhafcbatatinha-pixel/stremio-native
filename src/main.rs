@@ -125,6 +125,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         app.window().set_maximized(true);
     }
 
+    // The title bar in the theme's colors, once the window exists (the theme
+    // was applied before it did).
+    {
+        let weak = app.as_weak();
+        let timer = Rc::new(slint::Timer::default());
+        let keep = timer.clone();
+        let mut tries = 0;
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(100), move || {
+            tries += 1;
+            let applied = weak.upgrade().is_some_and(|app| extras::window_theme(&app, app.global::<Theme>().get_light()));
+            if applied || tries > 100 {
+                keep.stop();
+            }
+        });
+    }
+
     // A window that fits the screen (the default size is taller than small laptop screens).
     {
         let weak = app.as_weak();
