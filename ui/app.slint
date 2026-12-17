@@ -1016,20 +1016,23 @@ component NavItem inherits Clickable {
         return false;
     }
     height: 60px;
-    background: root.active ? Theme.accent.with-alpha(0.20) : (root.hovered ? Theme.hover : transparent);
-    border-radius: 10px;
+    background: root.hovered ? Theme.hover : transparent;
+    border-radius: 6px;
+    if root.active: Rectangle {
+        x: -8px; width: 4px; height: 32px;
+        background: Theme.accent;
+    }
     VerticalLayout {
         alignment: center;
         spacing: 4px;
         HorizontalLayout {
             alignment: center;
-            Glyph { icon: root.icon; color: root.active ? Theme.accent : Theme.dim; width: 24px; height: 24px; }
+            Glyph { icon: root.icon; color: root.active ? Theme.text : Theme.dim; width: 24px; height: 24px; }
         }
         Text { text: root.label; color: root.active ? Theme.text : Theme.dim; font-size: 14px; font-weight: root.active ? 600 : 500; horizontal-alignment: center; }
     }
 }
 
-// What an empty page is, and the next thing to do there.
 // The search: a soft field with a magnifier, its own placeholder.
 component SearchField inherits Rectangle {
     in-out property <string> text;
@@ -1045,7 +1048,7 @@ component SearchField inherits Rectangle {
     border-color: input.has-focus ? Theme.dim.with-alpha(0.5) : Theme.raised;
     TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
     Glyph { x: 14px; icon: Icons.search; color: Theme.dim; width: 18px; height: 18px; }
-    if root.text == "": Text { x: 44px; text: root.placeholder; color: Theme.dim; font-size: 14px; vertical-alignment: center; height: parent.height; }
+    if root.text == "": Text { x: 44px; width: parent.width - 56px; text: root.placeholder; overflow: elide; color: Theme.dim; font-size: 14px; vertical-alignment: center; height: parent.height; }
     input := TextInput {
         x: 44px;
         width: parent.width - 56px;
@@ -1080,8 +1083,10 @@ component IconTile inherits Clickable {
 
 component AddonIdentity inherits HorizontalLayout {
     in property <Addon> data;
+    in property <bool> compact;
+    min-width: 0px;
     spacing: 14px;
-    logo-box := Rectangle {
+    if !root.compact: logo-box := Rectangle {
         width: 56px; height: 56px; y: (parent.height - self.height) / 2;
         border-radius: 12px; background: Theme.raised;
         property <bool> film: root.data.name == "Cinemeta";
@@ -1107,9 +1112,9 @@ component AddonIdentity inherits HorizontalLayout {
         HorizontalLayout {
             alignment: start; spacing: 10px;
             Text { text: root.data.name; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
-            if root.data.version != "": Text { text: "v" + root.data.version; color: Theme.dim; font-size: 14px; vertical-alignment: center; }
+            if !root.compact && root.data.version != "": Text { text: "v" + root.data.version; color: Theme.dim; font-size: 14px; vertical-alignment: center; }
         }
-        Text { text: root.data.description; wrap: word-wrap; max-height: 40px; color: Theme.dim; font-size: 14px; overflow: elide; }
+        Text { text: root.data.description; wrap: word-wrap; max-height: 40px; max-lines: 2; color: Theme.dim; font-size: 14px; overflow: elide; }
     }
 }
 
@@ -1610,15 +1615,16 @@ export component App inherits Window {
                     clicked => { root.back(); }
                 }
                 search-box := SearchField {
-                    width: min(560px, parent.width - 240px);
-                    x: (parent.width - self.width) / 2;
+                    property <length> left-limit: root.page == 6 || root.page == 3 ? 76px : 24px;
+                    width: min(560px, max(64px, account-actions.x - self.left-limit - 16px));
+                    x: max(self.left-limit, min((parent.width - self.width) / 2, account-actions.x - self.width - 16px));
                     y: 12px;
                     placeholder: @tr("Buscar filmes, séries, links magnet…");
                     text <=> root.query;
                     accepted(text) => { root.search(text); }
                     leave => { search-box.leave-field(); Nav.content-tick += 1; }
                 }
-                HorizontalLayout {
+                account-actions := HorizontalLayout {
                     width: root.update-available == "" ? 40px : self.preferred-width;
                     x: parent.width - self.width - 32px;
                     y: 12px;
@@ -1731,6 +1737,8 @@ export component App inherits Window {
             // Discover: one row of filters above the grid.
             if root.page == 1: explore := Rectangle {
                 property <bool> filters;
+                property <int> active-count: (root.filter-year > 0 ? 1 : 0) + (root.filter-runtime > 0 ? 1 : 0)
+                    + (root.filter-rating > 0 ? 1 : 0) + (root.filter-state > 0 ? 1 : 0);
                 property <bool> small: self.width < 790px;
                 property <length> grid-top: self.filters ? (self.small ? 164px : 118px) : 68px;
                 y: 64px;
@@ -1738,16 +1746,18 @@ export component App inherits Window {
                 ChipStrip {
                     x: 32px;
                     y: 8px;
-                    width: parent.width - 64px;
+                    width: filter-toggle.x - self.x - 12px;
                     height: 36px;
                     Select { title: @tr("Tipo"); choices: root.discover-types; picked(i) => { root.discover-select("types", i); } }
                     Select { title: @tr("Catálogo"); choices: root.discover-catalogs; picked(i) => { root.discover-select("catalogs", i); } }
                     if !explore.small: Select { title: @tr("Gênero"); choices: root.discover-genres; picked(i) => { root.discover-select("genres", i); } }
-                    PillButton {
-                        text: @tr("Filtros") + (root.filter-year + root.filter-runtime + root.filter-rating + root.filter-state > 0 ? " •" : "");
-                        icon: "M3 6 H21 M3 12 H21 M3 18 H21 M8 4 V8 M16 10 V14 M10 16 V20";
-                        compact: true; clicked => { explore.filters = !explore.filters; }
-                    }
+                }
+                filter-toggle := PillButton {
+                    x: parent.width - self.width - 32px; y: 10px;
+                    width: self.preferred-width;
+                    text: @tr("Filtros") + (explore.active-count > 0 ? " (" + explore.active-count + ")" : "");
+                    icon: explore.filters ? Icons.close : "M3 6 H21 M3 12 H21 M3 18 H21 M8 4 V8 M16 10 V14 M10 16 V20";
+                    compact: true; clicked => { explore.filters = !explore.filters; }
                 }
                 if explore.filters: ChipStrip {
                     x: 32px; y: 58px; width: parent.width - 64px; height: 36px;
@@ -1772,6 +1782,19 @@ export component App inherits Window {
                     reached-end => { root.discover-more(); }
                 }
                 if root.discover-loading && root.discover-items.length > 0: Text { y: parent.height - 40px; text: @tr("Carregando…"); color: Theme.dim; horizontal-alignment: center; width: parent.width; }
+                if !root.discover-loading && root.discover-items.length == 0 && root.discover-catalogs.length > 0: VerticalLayout {
+                    x: 32px; y: explore.grid-top + 12px;
+                    width: parent.width - 64px;
+                    alignment: start; spacing: 16px;
+                    Text {
+                        text: explore.active-count > 0 ? @tr("Nenhum título com esses filtros") : @tr("Nenhum título disponível neste catálogo");
+                        color: Theme.text; font-size: 20px; font-weight: 600; wrap: word-wrap;
+                    }
+                    if explore.active-count > 0: HorizontalLayout {
+                        alignment: start;
+                        PillButton { text: @tr("Limpar filtros"); clicked => { root.set-filter("clear", 0); } }
+                    }
+                }
             }
 
             // Library: fixed filters above the grid
@@ -1951,6 +1974,7 @@ export component App inherits Window {
                 y: 64px;
                 height: parent.height - 64px;
                 property <length> side: max(24px, (self.width - 920px) / 2);
+                property <bool> compact: self.width < 500px;
                 VerticalLayout {
                     alignment: start;
                     padding-left: addons-page.side;
@@ -1958,10 +1982,18 @@ export component App inherits Window {
                     padding-top: 8px;
                     padding-bottom: 48px;
                     spacing: 12px;
-                    HorizontalLayout {
-                        SectionTitle { text: root.browse-channels ? @tr("Addons de canais") : @tr("Addons instalados"); }
-                        Rectangle { horizontal-stretch: 1; }
-                        PillButton { icon: Icons.plus; text: @tr("Instalar por URL"); clicked => { root.install-dialog = true; } }
+                    Rectangle {
+                        height: addons-page.compact ? 84px : 40px;
+                        SectionTitle {
+                            x: 0; y: 0; height: 40px; vertical-alignment: center;
+                            text: root.browse-channels ? @tr("Addons de canais") : @tr("Addons instalados");
+                        }
+                        PillButton {
+                            x: addons-page.compact ? 0px : parent.width - self.width;
+                            y: addons-page.compact ? 44px : 0px;
+                            width: self.preferred-width;
+                            icon: Icons.plus; text: @tr("Instalar por URL"); clicked => { root.install-dialog = true; }
+                        }
                     }
                     if !root.browse-channels: Rectangle {
                         background: Theme.panel; border-radius: 12px;
@@ -1969,11 +2001,11 @@ export component App inherits Window {
                         VerticalLayout {
                             for addon[i] in root.addons: Rectangle {
                                 height: 86px;
-                                if i > 0: Rectangle { x: 80px; y: 0; height: 1px; width: parent.width - 96px; background: Theme.raised; }
+                                if i > 0: Rectangle { x: addons-page.compact ? 12px : 82px; y: 0; height: 1px; width: parent.width - self.x - 12px; background: Theme.raised; }
                                 HorizontalLayout {
                                     padding: 12px;
                                     spacing: 12px;
-                                    AddonIdentity { data: addon; horizontal-stretch: 1; }
+                                    AddonIdentity { data: addon; compact: addons-page.compact; horizontal-stretch: 1; }
                                     if addon.removable && Nav.actions == addon.url: PillButton {
                                         text: @tr("Remover"); compact: true; y: (parent.height - self.height) / 2;
                                         clicked => { root.uninstall-addon(addon.url); }
@@ -1986,16 +2018,18 @@ export component App inherits Window {
                                         clicked => { Nav.actions = Nav.actions == addon.url ? "" : addon.url; }
                                     }
 
-                                    if !addon.removable: Text { text: @tr("Padrão"); width: 112px; horizontal-alignment: center; color: Theme.dim; font-size: 14px; vertical-alignment: center; }
+                                    if !addon.removable: Text { text: @tr("Padrão"); width: addons-page.compact ? 64px : 112px; horizontal-alignment: center; color: Theme.dim; font-size: 14px; vertical-alignment: center; }
                                 }
                             }
                         }
                     }
                     if !root.browse-channels: SectionTitle { text: @tr("Descobrir addons"); }
-                    HorizontalLayout {
-                        spacing: 24px;
-                        alignment: start;
-                        for c[i] in root.addon-types: Tab { text: c.label; selected: c.selected; clicked => { root.browse-channels = false; root.addon-type(i); } }
+                    ChipStrip {
+                        height: 40px;
+                        HorizontalLayout {
+                            spacing: 24px;
+                            for c[i] in root.addon-types: Tab { text: c.label; selected: c.selected; clicked => { root.browse-channels = false; root.addon-type(i); } }
+                        }
                     }
                     if root.addon-status != "": VerticalLayout {
                         padding-top: 16px; spacing: 10px;
@@ -2006,15 +2040,14 @@ export component App inherits Window {
                         }
                     }
                     for addon in root.community-addons: Rectangle {
-                        height: 100px;
-                        border-radius: 10px;
-                        background: Theme.panel;
+                        height: 86px;
+                        Rectangle { x: addons-page.compact ? 12px : 82px; y: parent.height - 1px; height: 1px; width: parent.width - self.x - 12px; background: Theme.raised; }
                         HorizontalLayout {
                             padding: 12px;
                             spacing: 12px;
-                            AddonIdentity { data: addon; horizontal-stretch: 1; }
+                            AddonIdentity { data: addon; compact: addons-page.compact; horizontal-stretch: 1; }
 
-                            PillButton { text: @tr("Instalar"); compact: true; width: 112px; horizontal-stretch: 0; primary: true; y: (parent.height - self.height) / 2; clicked => { root.install-community(addon.url); } }
+                            PillButton { text: @tr("Instalar"); compact: true; width: addons-page.compact ? 84px : 112px; y: (parent.height - self.height) / 2; clicked => { root.install-community(addon.url); } }
                         }
                     }
                 }

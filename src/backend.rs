@@ -222,6 +222,7 @@ pub fn discover_view() -> Value {
                 "label": o.value.clone().unwrap_or_else(|| "Todos".into()), "selected": o.selected,
             })).collect::<Vec<_>>()).unwrap_or_default(),
             "items": items,
+            "libraryEmpty": !model.ctx.library.items.values().any(|item| !item.removed && !item.temp),
             "loading": loading,
             "hasMore": d.selectable.next_page.is_some(),
         })

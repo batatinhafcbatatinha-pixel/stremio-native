@@ -1143,6 +1143,15 @@ msgstr "Open {}"
 msgid "Filtros"
 msgstr "Filters"
 
+msgid "Nenhum título com esses filtros"
+msgstr "No titles match these filters"
+
+msgid "Nenhum título disponível neste catálogo"
+msgstr "No titles available in this catalog"
+
+msgid "Limpar filtros"
+msgstr "Clear filters"
+
 msgid "Intervalo de avanço e retrocesso"
 msgstr "Skip interval"
 

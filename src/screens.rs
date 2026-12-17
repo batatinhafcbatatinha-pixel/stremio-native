@@ -869,6 +869,11 @@ fn catalog_addon(catalog: &Value) -> String {
     if host.is_empty() { "addon".to_owned() } else { host.split('.').next().unwrap_or(host).to_owned() }
 }
 
+// Even a catalog with thousands of pages has no matches in an empty library.
+fn empty_library_filter(state: usize, library_empty: bool) -> bool {
+    library_empty && FILTERS[3].1.get(state).is_some_and(|option| option.0 == "inLibrary")
+}
+
 pub fn refresh_discover() {
     let Some(app) = app() else { return };
     let view = backend::discover_view();
@@ -897,10 +902,17 @@ pub fn refresh_discover() {
         .collect();
     app.set_discover_genres(model(genres));
     let filters = s(|s| s.filters);
+    if empty_library_filter(filters[3], view["libraryEmpty"].as_bool().unwrap_or(false)) {
+        app.set_discover_items(model(vec![]));
+        app.set_discover_loading(false);
+        return;
+    }
     let items: Vec<Item> = view["items"].as_array().into_iter().flatten().filter(|i| passes(i, &filters)).map(|i| item(i, "")).collect();
     // A filter that leaves few items asks for more pages.
     let filtered_out = view["items"].as_array().map_or(0, |a| a.len()) - items.len();
-    if filtered_out > 0 && items.len() < 30 && view["hasMore"].as_bool().unwrap_or(false) && !view["loading"].as_bool().unwrap_or(false) {
+    let loading = view["loading"].as_bool().unwrap_or(false);
+    let fetch_more = filtered_out > 0 && items.len() < 30 && view["hasMore"].as_bool().unwrap_or(false) && !loading;
+    if fetch_more {
         backend::discover_next_page();
     }
     let current = app.get_discover_items();
@@ -915,15 +927,24 @@ pub fn refresh_discover() {
     } else {
         app.set_discover_items(model(items));
     }
-    app.set_discover_loading(view["loading"].as_bool().unwrap_or(false));
+    app.set_discover_loading(loading || fetch_more);
 }
 
 pub fn set_filter(kind: &str, index: i32) {
-    let Some(slot) = FILTERS.iter().position(|(k, _)| *k == kind) else { return };
-    s(|s| s.filters[slot] = index.max(0) as usize);
-    let saved: std::collections::BTreeMap<String, String> = FILTERS.iter().enumerate().map(|(i, (k, options))| ((*k).to_owned(), options[s(|s| s.filters[i]).min(options.len() - 1)].0.to_owned())).collect();
+    let mut chosen = s(|s| s.filters);
+    if kind == "clear" {
+        chosen.fill(0);
+    } else {
+        let Some(slot) = FILTERS.iter().position(|(k, _)| *k == kind) else { return };
+        chosen[slot] = (index.max(0) as usize).min(FILTERS[slot].1.len() - 1);
+    }
+    s(|s| s.filters = chosen);
+    let saved: std::collections::BTreeMap<String, String> = FILTERS.iter().zip(chosen)
+        .map(|((kind, options), index)| ((*kind).to_owned(), options[index].0.to_owned()))
+        .collect();
     crate::store::save("discover-filters", &saved);
     if let Some(app) = app() {
+        show_filters(&app, chosen);
         app.set_discover_items(model(vec![]));
     }
     refresh_discover();
@@ -941,6 +962,10 @@ fn load_filters(app: &App) {
     app.set_filter_runtimes(names(1));
     app.set_filter_ratings(names(2));
     app.set_filter_states(names(3));
+    show_filters(app, chosen);
+}
+
+fn show_filters(app: &App, chosen: [usize; 4]) {
     app.set_filter_year(chosen[0] as i32);
     app.set_filter_runtime(chosen[1] as i32);
     app.set_filter_rating(chosen[2] as i32);
