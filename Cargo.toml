@@ -13,7 +13,7 @@ libloading = "0.8"
 glow = "0.16"
 # stremio-core and the native app core the Android app uses (actions in, JSON views out).
 stremio_mobile_core = { path = "../stremio-mobile/core", features = ["app"] }
-stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "8d63484ec1812cb97d12ef333dd96707264ddfc0", features = ["derive", "env-future-send"] }
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "5cddc90aa0a4ad28184422963a2aad42b63fe72c", features = ["derive", "env-future-send"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json", "stream"] }
 futures = "0.3"
