@@ -14,8 +14,8 @@ use std::time::Duration;
 /// Frames are kept per 10 s of video.
 pub const BUCKET: f64 = 10.0;
 const WIDTH: u32 = 320;
-const MAX_FRAMES: usize = 150;
-const MAX_SHEETS: usize = 4;
+const MAX_FRAMES: usize = 64;
+const MAX_SHEETS: usize = 2;
 
 pub type Frame = SharedPixelBuffer<Rgba8Pixel>;
 
@@ -256,7 +256,10 @@ fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<u64>) {
         ("hr-seek", "yes"),
         ("vf", &format!("scale={WIDTH}:-2")),
         ("cache", "yes"),
-        ("demuxer-max-bytes", "20MiB"),
+        ("demuxer-max-bytes", "8MiB"),
+        ("demuxer-max-back-bytes", "1MiB"),
+        ("demuxer-readahead-secs", "1"),
+        ("vd-lavc-threads", "2"),
         ("ytdl", "no"),
         ("config", "no"),
     ]);

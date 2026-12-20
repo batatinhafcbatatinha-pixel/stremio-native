@@ -17,6 +17,7 @@ pub struct Member {
     pub actor: String,
     pub character: Option<String>,
     pub photo: Option<String>,
+    #[serde(default)]
     pub guest: bool,
     pub dubber: Option<String>,
 }
@@ -130,16 +131,27 @@ pub async fn cast(kind: &str, imdb: &str, video: Option<&str>, billing: &[String
     } else {
         format!("{imdb}:{}", if dubbed { "pt" } else { "en" })
     };
-    let mut cache: BTreeMap<String, Cached> = crate::store::load("xray-cast");
+    let mut cache: BTreeMap<String, Cached> = crate::store::load("xray-cast-v3");
     if let Some(c) = cache.get(&key).filter(|c| crate::store::now() - c.at < CACHE_DAYS * 86400) {
         return c.cast.clone();
     }
-    let mut list = if kind == "series" { series_cast(imdb, season, episode).await } else { movie_cast(imdb, billing, dubbed).await };
+    let mut list = if kind == "series" { series_cast(imdb, season, episode).await } else { vec![] };
+    if list.is_empty() {
+        if let Some(base) = crate::companion::url() {
+            let body = json!({"imdbId": imdb, "billing": billing.iter().take(12).collect::<Vec<_>>(), "dubbed": dubbed});
+            if let Some(data) = crate::companion::post_json(&format!("{base}/xray/cast"), &body, 10).await {
+                list = serde_json::from_value(data).unwrap_or_default();
+            }
+        }
+    }
+    if list.is_empty() && kind != "series" {
+        list = movie_cast(imdb, billing, dubbed).await;
+    }
     list.truncate(MAX_CAST);
     if !list.is_empty() {
         cache.retain(|_, c| crate::store::now() - c.at < CACHE_DAYS * 86400);
         cache.insert(key, Cached { at: crate::store::now(), cast: list.clone() });
-        crate::store::save("xray-cast", &cache);
+        crate::store::save("xray-cast-v3", &cache);
     }
     list
 }

@@ -633,6 +633,13 @@ fn wire(app: &App) {
     app.on_set_language(extras::set_language);
     app.on_set_theme(extras::set_theme);
     app.on_load_theme_link(|url| extras::load_theme_link(&url));
+    app.on_set_cache_mib(|size| {
+        let size = size.clamp(32, 512);
+        settings::update(|s| s.cache_mib = size as u32);
+        if let Some(app) = screens::app() {
+            app.set_cache_mib(size);
+        }
+    });
     app.on_set_seek_step(|step| {
         let step = step.clamp(1, 30);
         settings::update(|s| s.seek_step = step as u32);

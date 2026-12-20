@@ -1484,7 +1484,9 @@ export component App inherits Window {
     in property <int> theme-index;
     callback set-theme(int);
     callback load-theme-link(string);
+    in property <int> cache-mib: 128;
     in property <int> seek-step: 10;
+    callback set-cache-mib(int);
     callback set-seek-step(int);
     // The account's subtitle look (Settings > Legendas) and its preview.
     in-out property <int> sub-size: 100;
@@ -2138,6 +2140,14 @@ export component App inherits Window {
                             label: @tr("Decodificação por hardware");
                             checked: root.hardware-decoding;
                             toggled => { root.set-hardware-decoding(self.checked); }
+                        }
+                        SettingRow {
+                            label: @tr("Cache do player (RAM)");
+                            HorizontalLayout {
+                                spacing: 12px;
+                                PreferenceSlider { minimum: 1; maximum: 16; value: root.cache-mib / 32; changed(v) => { root.set-cache-mib(round(v) * 32); } }
+                                Text { text: root.cache-mib + " MiB"; width: 84px; color: Theme.dim; vertical-alignment: center; horizontal-alignment: right; }
+                            }
                         }
                         SettingRow {
                             label: @tr("Intervalo de avanço e retrocesso");

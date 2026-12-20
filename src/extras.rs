@@ -51,6 +51,7 @@ pub fn init(app: &App) {
     }
     app.set_theme_names(model_of(names));
     app.set_theme_index(index);
+    app.set_cache_mib(config.cache_mib.clamp(32, 512) as i32);
     app.set_seek_step(config.seek_step.clamp(1, 30) as i32);
     app.set_auto_fallback(config.auto_fallback);
     app.set_tone_mappings(model_of(TONE_MAPPINGS.iter().map(|(_, n)| SharedString::from(tr(n))).collect()));

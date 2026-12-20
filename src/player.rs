@@ -28,6 +28,7 @@ pub enum Direct {
 #[derive(Default)]
 struct Subs {
     candidates: Arc<Mutex<Vec<Candidate>>>,
+    request: Option<tokio::sync::watch::Sender<Option<String>>>,
     synced: Vec<Synced>,
     unsynced: Vec<Candidate>,
     /// The candidates are offered as they are, for the languages with none in sync:
@@ -183,8 +184,8 @@ pub fn create() -> Result<Rc<Mpv>, String> {
         ("keep-open", "yes"),
         ("idle", "yes"),
         ("cache", "yes"),
-        ("demuxer-max-bytes", "150MiB"),
-        ("demuxer-max-back-bytes", "50MiB"),
+        ("demuxer-max-bytes", "96MiB"),
+        ("demuxer-max-back-bytes", "32MiB"),
         ("scale", "spline36"),
         ("cscale", "spline36"),
         ("dscale", "mitchell"),
@@ -502,6 +503,9 @@ fn load_when_ready(gen: u64, url: String, torrent: Option<usize>, resume: Option
     mpv.set_string("ab-loop-a", "no");
     mpv.set_string("ab-loop-b", "no");
     mpv.set_flag("pause", false);
+    let cache = settings::get().cache_mib.clamp(32, 512);
+    mpv.set_string("demuxer-max-bytes", &format!("{}MiB", cache - cache / 4));
+    mpv.set_string("demuxer-max-back-bytes", &format!("{}MiB", cache / 4));
     mpv.command(&["loadfile", &url, "replace"]);
     p(|p| {
         p.url = url;
@@ -816,7 +820,8 @@ fn start_frames(duration: f64) {
         return;
     }
     let key: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    frames::start(gen, url.clone(), crate::companion::media_url(&url), duration, if key.is_empty() { gen.to_string() } else { key });
+    let sprites = if p(|p| p.torrent.is_some()) { None } else { crate::companion::media_url(&url) };
+    frames::start(gen, url.clone(), sprites, duration, if key.is_empty() { gen.to_string() } else { key });
     if let Some(app) = app() {
         app.set_previews(true);
         app.set_ai_available(crate::companion::url().is_some() && crate::companion::media_url(&url).is_some());
@@ -1414,6 +1419,11 @@ fn preferred_language() -> String {
 
 pub fn select_subtitle_language(lang: &str) {
     save_pref("subtitles", lang);
+    p(|p| {
+        if let Some(tx) = &p.subs.request {
+            let _ = tx.send(Some(lang.to_owned()));
+        }
+    });
     if lang == "off" {
         if let Some(mpv) = mpv() {
             mpv.set_string("sid", "no");
@@ -1498,7 +1508,17 @@ fn post(gen: u64, update: SubUpdate) {
     });
 }
 
+fn secondary_language() -> Option<String> {
+    backend::view("ctx")["settingsAll"]["secondarySubtitlesLanguage"].as_str()
+        .filter(|s| !s.is_empty() && *s != "off")
+        .map(|s| languages::preferred(Some(s)))
+}
+
 fn start_subtitles(duration_ms: i64) {
+    let primary = preferred_language();
+    let secondary = secondary_language();
+    let (tx, mut requests) = tokio::sync::watch::channel(None::<String>);
+    p(|p| p.subs.request = Some(tx));
     let gen = GENERATION.load(Ordering::SeqCst);
     let (url, candidates, video, filename, torrent) =
         p(|p| (p.url.clone(), p.subs.candidates.clone(), p.video_id.clone(), p.filename.clone(), p.torrent.is_some()));
@@ -1553,15 +1573,28 @@ fn start_subtitles(duration_ms: i64) {
         };
         let mut checker = subtitles::Checker::new(subtitles::Alignment::new(duration_ms, windows), dir);
         // Addons answer at different times: check again as more arrive.
-        for round in 0..8 {
+        let mut round = 0;
+        loop {
             if stale() {
                 return;
             }
             let mut all = humans.clone();
             all.extend(candidates.lock().unwrap().iter().cloned());
-            let synced = checker.check(&all).await;
-            post(gen, SubUpdate::Synced(synced, all, round == 7));
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            let requested = requests.borrow_and_update().clone();
+            let wanted = requested.as_ref().unwrap_or(&primary);
+            let target = if requested.is_none() && wanted != "off" && !all.iter().any(|c| languages::key(&c.lang) == *wanted) {
+                secondary.as_ref().unwrap_or(wanted)
+            } else {
+                wanted
+            };
+            let selected: Vec<_> = all.iter().filter(|c| target != "off" && languages::key(&c.lang) == *target).cloned().collect();
+            let synced = checker.check(&selected).await;
+            post(gen, SubUpdate::Synced(synced, all, round >= 7));
+            // After discovery, sleep until a manual selection or player teardown.
+            tokio::select! {
+                changed = requests.changed() => if changed.is_err() { return; },
+                _ = tokio::time::sleep(Duration::from_secs(15)), if round < 7 => round += 1,
+            }
         }
     });
 }
@@ -1593,11 +1626,8 @@ fn on_subtitles(update: SubUpdate) {
             let count = synced.len();
             p(|p| {
                 p.subs.synced = synced;
+                p.subs.no_speech = true;
                 p.subs.unsynced = all;
-                // Over: languages where nothing fit keep their subtitles as they are.
-                if done {
-                    p.subs.no_speech = true;
-                }
                 p.subs.status = match (count, done) {
                     (0, true) => tr("Nenhuma legenda dos addons encaixou neste vídeo."),
                     (0, false) => tr("Alinhando as legendas à fala do vídeo…"),
@@ -1606,7 +1636,10 @@ fn on_subtitles(update: SubUpdate) {
             });
             // The best one in the account's language, unless the user picked.
             if !p(|p| p.subs.user_chose) && count > 0 {
-                let preferred = preferred_language();
+                let mut preferred = preferred_language();
+                if preferred != "off" && !p(|p| p.subs.unsynced.iter().any(|c| languages::key(&c.lang) == preferred)) {
+                    preferred = secondary_language().unwrap_or(preferred);
+                }
                 let best = p(|p| {
                     p.subs
                         .synced
@@ -1643,7 +1676,10 @@ fn pick_unsynced() {
     if p(|p| p.subs.user_chose || !p.subs.chosen.is_empty()) {
         return;
     }
-    let preferred = preferred_language();
+    let mut preferred = preferred_language();
+    if preferred != "off" && !p(|p| p.subs.unsynced.iter().any(|c| languages::key(&c.lang) == preferred)) {
+        preferred = secondary_language().unwrap_or(preferred);
+    }
     if synced_languages().contains(&preferred) {
         return;
     }

@@ -22,6 +22,7 @@ pub struct Settings {
     pub check_updates: bool,
     /// Seconds the skip buttons and arrow keys jump (1 to 30).
     pub seek_step: u32,
+    pub cache_mib: u32,
     /// Player shortcuts: action → key (as Slint reports it), over the defaults.
     pub keys: std::collections::BTreeMap<String, String>,
     /// Interface language: "" follows the system, "pt" or "en".
@@ -69,6 +70,7 @@ impl Default for Settings {
             sort: "best".into(),
             check_updates: true,
             seek_step: 10,
+            cache_mib: 128,
             keys: Default::default(),
             language: String::new(),
             theme: String::new(),
