@@ -15,6 +15,8 @@ use crate::languages;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::Duration;
+use stremio_mobile::anchor::{self, Window};
+use stremio_mobile::voice;
 
 pub const BIN: i64 = 20;
 const WINDOWS: usize = 12;
@@ -30,13 +32,8 @@ const MIN_VOTES: usize = 3;
 const MIN_SHARE: f64 = 0.3;
 pub const MAX_PER_LANGUAGE: usize = 6;
 const MAX_ATTEMPTS: usize = 16;
-
-/// Speech of one window in 20 ms bins, from `start` ms of the video.
-#[derive(Clone)]
-pub struct Window {
-    pub start: i64,
-    pub speech: Vec<bool>,
-}
+/// Subtitles compared to find a first one sure of its place.
+const ANCHOR_TEXTS: usize = 6;
 
 #[derive(Clone)]
 struct Cue {
@@ -82,6 +79,7 @@ struct Timing {
 
 pub struct Matched {
     pub score: f64,
+    cuts: usize,
     pub vtt: String,
 }
 
@@ -190,6 +188,10 @@ impl Alignment {
     }
 
     fn solve(&self, cues: &[Cue]) -> Option<Timing> {
+        // A few minutes in a row cannot tell 24 from 23.976 fps (0.2 s in 3
+        // minutes): there the frame rate stays unless another fits clearly better.
+        let span = self.windows.last()?.start - self.windows[0].start;
+        let lead = if span < 600_000 { 1.03 } else { 1.0 };
         let mut best: Option<(f64, Vec<Group>, usize, f64, i64)> = None;
         for scale in SCALES {
             let votes: Vec<Vote> = (0..self.windows.len()).filter_map(|w| self.vote(cues, scale, w)).collect();
@@ -200,7 +202,7 @@ impl Alignment {
             let merit = support as i64 - CUT_COST * (groups.len() as i64 - 1).max(0);
             let better = match &best {
                 None => true,
-                Some((_, _, _, q, m)) => merit > *m || (merit == *m && quality > *q),
+                Some((_, _, _, q, m)) => merit > *m || (merit == *m && quality > *q * lead),
             };
             if better {
                 best = Some((scale, groups, support, quality, merit));
@@ -265,10 +267,16 @@ impl Alignment {
         result
     }
 
+    /// The same against a subtitle already in place, which the other texts
+    /// confirm (stremio-mobile, core/src/anchor.rs); None when none is sure yet.
+    fn anchored(&self, texts: &[&str]) -> Option<Alignment> {
+        let cues: Vec<Vec<anchor::Cue>> = texts.iter().map(|t| parse(t).iter().map(|c| (c.start, c.end)).collect()).collect();
+        anchor::find(&cues, &self.windows, self.duration).map(|windows| Alignment::new(self.duration, windows))
+    }
+
     /// The subtitle moved into place, or None when the windows do not agree.
     pub fn evaluate(&self, text: &str) -> Option<Matched> {
-        let mut cues = parse(text);
-        cues.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap());
+        let cues = parse(text);
         if !(10..=20000).contains(&cues.len()) || self.windows.is_empty() {
             return None;
         }
@@ -282,7 +290,7 @@ impl Alignment {
         for cue in placed.iter().filter(|c| c.start < duration) {
             vtt.push_str(&format!("{} --> {}\n{}\n\n", stamp(cue.start), stamp(duration.min(cue.end)), cue.text));
         }
-        Some(Matched { score: timing.score, vtt })
+        Some(Matched { score: timing.score, cuts: timing.groups.len() - 1, vtt })
     }
 }
 
@@ -296,7 +304,7 @@ fn parse(text: &str) -> Vec<Cue> {
         std::sync::LazyLock::new(|| regex::Regex::new(r"(?:(\d{1,2}):)?(\d\d):(\d\d)[,.](\d{1,3})").unwrap());
     static BLANK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\n[ \t]*\n").unwrap());
     let text = text.trim_start_matches('\u{feff}').replace('\r', "");
-    BLANK
+    let mut cues: Vec<Cue> = BLANK
         .split(&text)
         .filter_map(|block| {
             let lines: Vec<&str> = block.lines().collect();
@@ -315,7 +323,9 @@ fn parse(text: &str) -> Vec<Cue> {
             let body = lines[index + 1..].join("\n").trim().to_owned();
             (times.len() == 2 && times[1] > times[0] && !body.is_empty()).then(|| Cue { start: times[0], end: times[1], text: body })
         })
-        .collect()
+        .collect();
+    cues.sort_by(|a, b| a.start.total_cmp(&b.start));
+    cues
 }
 
 // ---- Speech ----
@@ -361,8 +371,7 @@ pub async fn companion_speech(service: &str, media: &str, duration_ms: i64) -> O
 }
 
 /// Speech windows found here: a second, video-less mpv decodes each 30 s of the
-/// playing audio track to 16 kHz mono PCM, and speech is told by its energy
-/// in the voice band.
+/// playing audio track to 16 kHz mono PCM, where a small model tells voices.
 pub fn local_speech(media: &str, duration_ms: i64, audio_id: Option<i64>, dir: &std::path::Path) -> Option<Vec<Window>> {
     std::fs::create_dir_all(dir).ok()?;
     // A few samplers side by side: over a torrent each window waits for its
@@ -421,7 +430,7 @@ fn sample_windows(media: &str, starts: &[i64], audio_id: Option<i64>, wav: &std:
         while !player.get_flag("idle-active").unwrap_or(false) && begun.elapsed() < Duration::from_secs(120) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        if let Some(speech) = std::fs::read(wav).ok().and_then(|bytes| energy_speech(&bytes)) {
+        if let Some(speech) = std::fs::read(wav).ok().and_then(|bytes| voice_speech(&bytes)) {
             windows.push(Window { start, speech });
         }
     }
@@ -430,55 +439,13 @@ fn sample_windows(media: &str, starts: &[i64], audio_id: Option<i64>, wav: &std:
     windows
 }
 
-/// Speech bins of a 16 kHz mono s16 WAV: energy above the window's floor in
-/// the voice band (150 Hz to 4 kHz), short gaps closed, blips dropped.
-fn energy_speech(wav: &[u8]) -> Option<Vec<bool>> {
+/// Speech bins of a 16 kHz mono s16 WAV, by the voice model of the TV app
+/// (stremio-mobile, core/src/voice.rs): loudness takes film music for speech.
+fn voice_speech(wav: &[u8]) -> Option<Vec<bool>> {
     let data = wav.windows(4).position(|w| w == b"data")? + 8;
-    let samples: Vec<f64> = wav.get(data..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f64 / 32768.0).collect();
-    let rate = 16000.0;
-    let per_bin = (rate * BIN as f64 / 1000.0) as usize;
-    let bins = (WINDOW_MS / BIN) as usize;
-    if samples.len() < per_bin * bins / 2 {
-        return None;
-    }
-    let hp = 1.0 / (1.0 + 2.0 * std::f64::consts::PI * 150.0 / rate);
-    let lp = 1.0 - (-2.0 * std::f64::consts::PI * 4000.0 / rate).exp();
-    let (mut last, mut high, mut low) = (0.0, 0.0, 0.0);
-    let mut energy = vec![0.0; bins];
-    for (i, x) in samples.iter().enumerate().take(per_bin * bins) {
-        high = hp * (high + x - last);
-        last = *x;
-        low += lp * (high - low);
-        energy[i / per_bin] += low * low;
-    }
-    let mut db: Vec<f64> = energy.iter().map(|e| 10.0 * (e / per_bin as f64 + 1e-10).log10()).collect();
-    db.sort_by(|a, b| a.partial_cmp(b).unwrap());
-    let floor = db[bins * 15 / 100];
-    let threshold = 10f64.powf((floor + 6f64.max(0.4 * (db[bins * 95 / 100] - floor))) / 10.0);
-    let mut speech: Vec<bool> = energy.iter().map(|e| e / per_bin as f64 > threshold).collect();
-    let mut previous: i64 = -100;
-    for i in 0..speech.len() {
-        if speech[i] {
-            if i as i64 - previous <= 16 {
-                for b in speech.iter_mut().take(i).skip((previous + 1).max(0) as usize) {
-                    *b = true;
-                }
-            }
-            previous = i as i64;
-        }
-    }
-    let mut from = 0;
-    for i in 0..=speech.len() {
-        if i == speech.len() || !speech[i] {
-            if i - from < 5 {
-                for b in speech.iter_mut().take(i).skip(from) {
-                    *b = false;
-                }
-            }
-            from = i + 1;
-        }
-    }
-    Some(speech)
+    let samples: Vec<f32> = wav.get(data..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+    let speech = voice::speech(&samples, voice::RATE);
+    (speech.len() >= (WINDOW_MS / BIN) as usize / 2).then_some(speech)
 }
 
 // ---- Selection ----
@@ -544,12 +511,30 @@ pub struct Checker {
     checked: HashMap<String, Option<Synced>>,
     attempts: HashMap<String, usize>,
     contents: HashSet<String>,
+    /// Lines up what does not fit on its own.
+    beside: Option<Alignment>,
 }
 
 impl Checker {
     pub fn new(alignment: Alignment, dir: PathBuf) -> Checker {
         let _ = std::fs::create_dir_all(&dir);
-        Checker { alignment, dir, checked: HashMap::new(), attempts: HashMap::new(), contents: HashSet::new() }
+        Checker { alignment, dir, checked: HashMap::new(), attempts: HashMap::new(), contents: HashSet::new(), beside: None }
+    }
+
+    /// Writes a subtitle in place to its file; None for a mirror of one already there.
+    fn save(&mut self, c: &Candidate, text: &str, m: Matched) -> Option<Synced> {
+        let lang = languages::key(&c.lang);
+        if !self.contents.insert(format!("{lang}\n{}", m.vtt)) {
+            return None;
+        }
+        // Characters the provider already lost ("t?buas"): any clean subtitle
+        // of the same language comes first.
+        let score = if text.matches('\u{FFFD}').count() > 2 { m.score * 0.5 } else { m.score };
+        // The folder exists only when the app sampled the speech itself.
+        std::fs::create_dir_all(&self.dir).ok()?;
+        let path = self.dir.join(format!("sync-{}.vtt", self.contents.len()));
+        std::fs::write(&path, &m.vtt).ok()?;
+        Some(Synced { lang, origin: c.origin.clone(), path, score })
     }
 
     pub async fn check(&mut self, candidates: &[Candidate]) -> Vec<Synced> {
@@ -566,6 +551,7 @@ impl Checker {
                 todo.push(c.clone());
             }
         }
+        let mut read: Vec<(Candidate, String, bool)> = Vec::new();
         for batch in todo.chunks(4) {
             let texts = futures::future::join_all(batch.iter().map(|c| {
                 let client = client.clone();
@@ -577,23 +563,29 @@ impl Checker {
             }))
             .await;
             for (c, text) in batch.iter().zip(texts) {
-                let result = text.and_then(|t| {
-                    // Characters the provider already lost ("t?buas"): any
-                    // clean subtitle of the same language comes first.
-                    let broken = t.matches('\u{FFFD}').count() > 2;
-                    self.alignment.evaluate(&t).map(|m| if broken { Matched { score: m.score * 0.5, ..m } } else { m })
-                }).and_then(|m| {
-                    let lang = languages::key(&c.lang);
-                    if !self.contents.insert(format!("{lang}\n{}", m.vtt)) {
-                        return None;
-                    }
-                    // The folder exists only when the app sampled the speech itself.
-                    std::fs::create_dir_all(&self.dir).ok()?;
-                    let path = self.dir.join(format!("sync-{}.vtt", self.checked.len()));
-                    std::fs::write(&path, &m.vtt).ok()?;
-                    Some(Synced { lang, origin: c.origin.clone(), path, score: m.score })
+                let matched = text.as_deref().and_then(|t| {
+                    // One that needs many cuts belongs to another version of the film.
+                    self.alignment.evaluate(t).or_else(|| self.beside.as_ref()?.evaluate(t).filter(|m| m.cuts <= 1))
                 });
+                let fits = matched.is_some();
+                let result = matched.and_then(|m| self.save(c, text.as_deref().unwrap_or_default(), m));
                 self.checked.insert(c.url.clone(), result);
+                if let Some(text) = text {
+                    read.push((c.clone(), text, fits));
+                }
+            }
+        }
+        // Those that did not fit on their own: beside the first one sure of its
+        // place, which then also serves the other languages.
+        if self.beside.is_none() && read.iter().any(|(_, _, fits)| !fits) {
+            read.sort_by_key(|(_, _, fits)| !fits);
+            let texts: Vec<&str> = read.iter().take(ANCHOR_TEXTS).map(|(_, t, _)| t.as_str()).collect();
+            self.beside = self.alignment.anchored(&texts);
+            for (c, text, _) in read.iter().filter(|(_, _, fits)| !fits) {
+                if let Some(m) = self.beside.as_ref().and_then(|b| b.evaluate(text)).filter(|m| m.cuts <= 1) {
+                    let result = self.save(c, text, m);
+                    self.checked.insert(c.url.clone(), result);
+                }
             }
         }
         let mut by_lang: HashMap<String, Vec<Synced>> = HashMap::new();
