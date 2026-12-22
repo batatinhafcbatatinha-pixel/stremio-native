@@ -1187,3 +1187,12 @@ msgstr "TV channel addons"
 
 msgid "Nenhum addon de canais disponível."
 msgstr "No TV channel addons available."
+
+msgid "Desativar"
+msgstr "Turn off"
+
+msgid "Ativar"
+msgstr "Turn on"
+
+msgid "Desativado"
+msgstr "Off"

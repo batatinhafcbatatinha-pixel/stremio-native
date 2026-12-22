@@ -530,6 +530,10 @@ fn wire(app: &App) {
     app.on_install_community(|url| backend::install_remote(&url));
     app.on_addon_type(|i| backend::remote_addons_type(i.max(0) as usize));
     app.on_uninstall_addon(|url| backend::uninstall_addon(&url));
+    app.on_disable_addon(|url, disabled| {
+        backend::set_addon_disabled(&url, disabled);
+        screens::refresh_addons();
+    });
     app.on_open_addon_page(|url| integrations::open_in_browser(&url));
 
     // Settings, account

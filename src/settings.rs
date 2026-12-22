@@ -48,6 +48,8 @@ pub struct Settings {
     pub xray: bool,
     /// HDR straight to an HDR screen (mpv's target-colorspace-hint).
     pub hdr_passthrough: bool,
+    /// Addons turned off (manifest addresses): kept in the account, asked for nothing.
+    pub disabled_addons: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ impl Default for Settings {
             live_tv_offered: String::new(),
             xray: true,
             hdr_passthrough: false,
+            disabled_addons: Vec::new(),
         }
     }
 }

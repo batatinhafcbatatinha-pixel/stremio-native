@@ -336,6 +336,8 @@ export struct Addon {
     logo: image,
     logo-url: string,
     removable: bool,
+    // Turned off: kept in the account, asked for nothing.
+    disabled: bool,
 }
 
 // Who made a title: "Direção" and the names.
@@ -1360,6 +1362,7 @@ export component App inherits Window {
     in property <string> addon-status;
     callback addon-type(int);
     callback uninstall-addon(string);
+    callback disable-addon(string, bool);
     callback open-addon-page(string);
 
     // ---- Settings / account ----
@@ -2007,7 +2010,12 @@ export component App inherits Window {
                                 HorizontalLayout {
                                     padding: 12px;
                                     spacing: 12px;
-                                    AddonIdentity { data: addon; compact: addons-page.compact; horizontal-stretch: 1; }
+                                    AddonIdentity { data: addon; compact: addons-page.compact; horizontal-stretch: 1; opacity: addon.disabled ? 0.45 : 1; }
+                                    if addon.disabled && Nav.actions != addon.url: Text { text: @tr("Desativado"); color: Theme.dim; font-size: 14px; vertical-alignment: center; }
+                                    if addon.removable && Nav.actions == addon.url: PillButton {
+                                        text: addon.disabled ? @tr("Ativar") : @tr("Desativar"); compact: true; y: (parent.height - self.height) / 2;
+                                        clicked => { root.disable-addon(addon.url, !addon.disabled); }
+                                    }
                                     if addon.removable && Nav.actions == addon.url: PillButton {
                                         text: @tr("Remover"); compact: true; y: (parent.height - self.height) / 2;
                                         clicked => { root.uninstall-addon(addon.url); }

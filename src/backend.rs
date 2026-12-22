@@ -6,12 +6,13 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 use stremio_core::models::common::Loadable;
 use stremio_core::runtime::msg::{Action, ActionCatalogWithFilters, ActionCtx, ActionLoad, ActionMetaDetails};
-use stremio_mobile::app::{model::AppModelField, runtime};
+use stremio_mobile::app::{env, model::AppModelField, runtime};
 
 pub use stremio_mobile::app::runtime::{play, play_next};
 
 /// Starts the runtime; `on_event` gets `{"name":"NewState","args":[fields]}` and core events.
 pub fn start(data_dir: PathBuf, on_event: impl Fn(String) + Send + Sync + 'static) -> Result<(), String> {
+    env::set_disabled_addons(&crate::settings::get().disabled_addons);
     runtime::set_listener(on_event);
     runtime::init(data_dir)
 }
@@ -181,6 +182,20 @@ pub fn uninstall_addon(transport_url: &str) {
     }
 }
 
+/// Turns an addon off (it stays in the account, but nothing is asked of it) or on.
+pub fn set_addon_disabled(transport_url: &str, disabled: bool) {
+    crate::settings::update(|s| {
+        s.disabled_addons.retain(|url| url != transport_url);
+        if disabled {
+            s.disabled_addons.push(transport_url.to_owned());
+        }
+    });
+    env::set_disabled_addons(&crate::settings::get().disabled_addons);
+    // Its rows leave the home, or come back.
+    let _ = runtime::dispatch_action(Some(AppModelField::Board), Action::Unload);
+    load_board();
+}
+
 /// Installs the addon whose manifest is at `url` (stremio:// links too).
 pub async fn install_addon(url: &str) -> Result<String, String> {
     let url = url.trim().replacen("stremio://", "https://", 1);
@@ -314,6 +329,7 @@ pub fn installed_addons() -> Value {
             "transportUrl": a.transport_url.as_str(),
             "version": a.manifest.version.to_string(),
             "protected": a.flags.protected,
+            "disabled": env::is_addon_disabled(a.transport_url.as_str()),
         })).collect();
         json!({ "addons": addons })
     }).unwrap_or(Value::Null)
@@ -492,6 +508,7 @@ pub fn tv_catalogs() -> Vec<(String, String, String, String)> {
             .profile
             .addons
             .iter()
+            .filter(|addon| !env::is_addon_disabled(addon.transport_url.as_str()))
             .flat_map(|addon| {
                 let base = addon.transport_url.as_str().trim_end_matches("/manifest.json").to_owned();
                 addon
