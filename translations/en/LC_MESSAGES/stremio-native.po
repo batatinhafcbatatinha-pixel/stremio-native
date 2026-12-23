@@ -1196,3 +1196,6 @@ msgstr "Turn on"
 
 msgid "Desativado"
 msgstr "Off"
+
+msgid "Não está funcionando"
+msgstr "Not working"

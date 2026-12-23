@@ -338,6 +338,8 @@ export struct Addon {
     removable: bool,
     // Turned off: kept in the account, asked for nothing.
     disabled: bool,
+    // Did not answer when last asked for something.
+    failing: bool,
 }
 
 // Who made a title: "Direção" and the names.
@@ -1115,6 +1117,14 @@ component AddonIdentity inherits HorizontalLayout {
             alignment: start; spacing: 10px;
             Text { text: root.data.name; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
             if !root.compact && root.data.version != "": Text { text: "v" + root.data.version; color: Theme.dim; font-size: 14px; vertical-alignment: center; }
+        }
+        if root.data.failing: HorizontalLayout {
+            alignment: start; spacing: 7px;
+            Rectangle {
+                width: 17px; height: 17px; border-radius: 9px; background: Theme.warn;
+                Text { text: "!"; color: #1a1400; font-size: 12px; font-weight: 800; }
+            }
+            Text { text: @tr("Não está funcionando"); color: Theme.warn; font-size: 14px; }
         }
         Text { text: root.data.description; wrap: word-wrap; max-height: 40px; max-lines: 2; color: Theme.dim; font-size: 14px; overflow: elide; }
     }

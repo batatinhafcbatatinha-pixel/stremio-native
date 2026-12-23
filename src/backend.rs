@@ -321,6 +321,7 @@ fn hex(bytes: &[u8; 20]) -> String {
 
 /// Include the installed version, which the mobile view omits.
 pub fn installed_addons() -> Value {
+    let failing = env::failing_addons();
     runtime::with_model(|model| {
         let addons: Vec<Value> = model.ctx.profile.addons.iter().map(|a| json!({
             "name": a.manifest.name,
@@ -330,6 +331,7 @@ pub fn installed_addons() -> Value {
             "version": a.manifest.version.to_string(),
             "protected": a.flags.protected,
             "disabled": env::is_addon_disabled(a.transport_url.as_str()),
+            "failing": failing.iter().any(|url| url == a.transport_url.as_str()),
         })).collect();
         json!({ "addons": addons })
     }).unwrap_or(Value::Null)

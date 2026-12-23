@@ -1533,6 +1533,7 @@ pub fn refresh_addons() {
             logo_url: text(a, "logo").into(),
             removable: !a["protected"].as_bool().unwrap_or(false),
             disabled: a["disabled"] == true,
+            failing: a["failing"] == true && a["disabled"] != true,
         })
         .collect();
     app.set_addons(model(list));
@@ -1562,6 +1563,7 @@ pub fn refresh_addons() {
                 logo_url: text(a, "logo").into(),
                 removable: false,
                 disabled: false,
+                failing: false,
             })
             .collect();
         let message = if !community.is_empty() { "" }
