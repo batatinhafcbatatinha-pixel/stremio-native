@@ -46,6 +46,12 @@ pub struct Settings {
     pub live_tv_offered: String,
     /// X-Ray when paused.
     pub xray: bool,
+    /// Scenes on the seek bar and the strip.
+    pub scenes: bool,
+    /// Subtitles moved into time by the speech.
+    pub sync_subtitles: bool,
+    /// Intros nobody marked, found by their sound.
+    pub find_intros: bool,
     /// HDR straight to an HDR screen (mpv's target-colorspace-hint).
     pub hdr_passthrough: bool,
     /// Addons turned off (manifest addresses): kept in the account, asked for nothing.
@@ -85,6 +91,9 @@ impl Default for Settings {
             auto_fallback: true,
             live_tv_offered: String::new(),
             xray: true,
+            scenes: true,
+            sync_subtitles: true,
+            find_intros: true,
             hdr_passthrough: false,
             disabled_addons: Vec::new(),
         }

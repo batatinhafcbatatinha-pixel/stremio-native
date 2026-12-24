@@ -20,7 +20,7 @@ use stremio_mobile::voice;
 
 pub const BIN: i64 = 20;
 const WINDOWS: usize = 12;
-const WINDOW_MS: i64 = 30_000;
+pub const WINDOW_MS: i64 = 30_000;
 const SCALES: [f64; 7] = [1.0, 25.0 / 23.976, 23.976 / 25.0, 24.0 / 23.976, 23.976 / 24.0, 25.0 / 24.0, 24.0 / 25.0];
 const RANGE_MS: i64 = 150_000;
 const COARSE_MS: i64 = 200;
@@ -34,6 +34,12 @@ pub const MAX_PER_LANGUAGE: usize = 6;
 const MAX_ATTEMPTS: usize = 16;
 /// Subtitles compared to find a first one sure of its place.
 const ANCHOR_TEXTS: usize = 6;
+/// Read before listening starts: three outvote one that is out of time.
+const ENOUGH_TEXTS: usize = 3;
+/// Fewer lines are signs and songs: they say nothing about the dialogue.
+const DIALOGUE_CUES: usize = 200;
+/// As few stretches as a subtitle that others confirm needs to be sure of its place.
+const ANCHOR_WINDOWS: usize = 2;
 
 #[derive(Clone)]
 struct Cue {
@@ -330,6 +336,9 @@ fn parse(text: &str) -> Vec<Cue> {
 
 // ---- Speech ----
 
+/// Subgen on a PC that is off: nobody waits long for it.
+const SERVICE_CONNECT: Duration = Duration::from_secs(2);
+
 /// Speech windows from Subgen (Silero VAD), when it is reachable and can read the media.
 pub async fn companion_speech(service: &str, media: &str, duration_ms: i64) -> Option<Vec<Window>> {
     let service_local = service.contains("127.0.0.1") || service.contains("localhost");
@@ -337,7 +346,7 @@ pub async fn companion_speech(service: &str, media: &str, duration_ms: i64) -> O
     if media_local && !service_local {
         return None; // A server on another machine cannot read this PC's 127.0.0.1.
     }
-    let client = reqwest::Client::builder().timeout(Duration::from_secs(180)).build().ok()?;
+    let client = reqwest::Client::builder().connect_timeout(SERVICE_CONNECT).timeout(Duration::from_secs(180)).build().ok()?;
     let body: serde_json::Value = client
         .get(format!("{}/speech", service.trim_end_matches('/')))
         .query(&[("media", media), ("duration_ms", &duration_ms.to_string())])
@@ -370,82 +379,197 @@ pub async fn companion_speech(service: &str, media: &str, duration_ms: i64) -> O
     (!windows.is_empty()).then_some(windows)
 }
 
-/// Speech windows found here: a second, video-less mpv decodes each 30 s of the
-/// playing audio track to 16 kHz mono PCM, where a small model tells voices.
-pub fn local_speech(media: &str, duration_ms: i64, audio_id: Option<i64>, dir: &std::path::Path) -> Option<Vec<Window>> {
-    std::fs::create_dir_all(dir).ok()?;
-    // A few samplers side by side: over a torrent each window waits for its
-    // pieces, and those downloads overlap.
+/// Speech windows found here, all over the video: for when [`listen`] found no
+/// subtitle sure of its place (over a torrent this fetches from the whole file).
+pub fn local_speech(media: &str, duration_ms: i64, audio_id: Option<i64>, dir: &std::path::Path, stale: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Window>> {
+    // A few samplers side by side: over the network their waits overlap.
     const SAMPLERS: usize = 3;
     let starts: Vec<i64> =
         (0..WINDOWS).map(|i| ((duration_ms - WINDOW_MS) as f64 * (i as f64 + 0.5) / WINDOWS as f64).round() as i64).collect();
-    let mut windows: Vec<Window> = std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..SAMPLERS)
-            .map(|n| {
-                let mine: Vec<i64> = starts.iter().copied().skip(n).step_by(SAMPLERS).collect();
-                let wav = dir.join(format!("speech-window-{n}.wav"));
-                scope.spawn(move || sample_windows(media, &mine, audio_id, &wav))
-            })
-            .collect();
-        workers.into_iter().flat_map(|w| w.join().unwrap_or_default()).collect()
-    });
-    windows.sort_by_key(|w| w.start);
+    let windows = sample(media, &starts, audio_id, dir, SAMPLERS, stale);
     (windows.len() >= 4).then_some(windows)
 }
 
-/// The speech in each 30 s window from `starts`, read by one video-less mpv.
-fn sample_windows(media: &str, starts: &[i64], audio_id: Option<i64>, wav: &std::path::Path) -> Vec<Window> {
-    let Ok(player) = crate::mpv::Mpv::new(&[
-        ("vo", "null"),
-        ("vid", "no"),
-        ("sid", "no"),
-        ("ao", "pcm"),
-        ("ao-pcm-waveheader", "yes"),
-        ("audio-channels", "mono"),
-        ("audio-samplerate", "16000"),
-        ("audio-format", "s16"),
-        ("idle", "yes"),
-        ("keep-open", "no"),
-        ("cache", "yes"),
-        ("hr-seek", "yes"),
-        ("terminal", "no"),
-    ]) else {
+/// The windows from `starts` that could be read, in time order, by `count` samplers.
+fn sample(media: &str, starts: &[i64], audio_id: Option<i64>, dir: &std::path::Path, count: usize, stale: &(dyn Fn() -> bool + Sync)) -> Vec<Window> {
+    if std::fs::create_dir_all(dir).is_err() {
         return vec![];
-    };
-    if let Some(id) = audio_id {
-        player.set_string("aid", &id.to_string());
     }
-    let mut windows = Vec::new();
-    for &start in starts {
-        let _ = std::fs::remove_file(wav);
-        player.set_string("ao-pcm-file", &wav.to_string_lossy());
+    let mut windows: Vec<Window> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..count)
+            .map(|n| {
+                let mine: Vec<i64> = starts.iter().copied().skip(n).step_by(count).collect();
+                let wav = dir.join(format!("speech-window-{n}.wav"));
+                scope.spawn(move || {
+                    let sampler = Sampler::new(audio_id, wav)?;
+                    Some(mine.into_iter().filter_map(|start| sampler.window(media, start, stale)).collect::<Vec<_>>())
+                })
+            })
+            .collect();
+        workers.into_iter().filter_map(|w| w.join().ok().flatten()).flatten().collect()
+    });
+    windows.sort_by_key(|w| w.start);
+    windows
+}
+
+/// A second, video-less mpv that decodes 30 s of the playing audio track at a
+/// time to 16 kHz mono PCM, where a small model tells voices.
+pub struct Sampler {
+    player: crate::mpv::Mpv,
+    wav: PathBuf,
+}
+
+impl Sampler {
+    pub fn new(audio_id: Option<i64>, wav: PathBuf) -> Option<Sampler> {
+        let player = crate::mpv::Mpv::new(&[
+            ("vo", "null"),
+            ("vid", "no"),
+            ("sid", "no"),
+            ("ao", "pcm"),
+            ("ao-pcm-waveheader", "yes"),
+            ("audio-channels", "mono"),
+            ("audio-samplerate", "16000"),
+            ("audio-format", "s16"),
+            ("idle", "yes"),
+            ("keep-open", "no"),
+            ("cache", "yes"),
+            ("hr-seek", "yes"),
+            ("terminal", "no"),
+        ])
+        .ok()?;
+        if let Some(id) = audio_id {
+            player.set_string("aid", &id.to_string());
+        }
+        Some(Sampler { player, wav })
+    }
+
+    /// The sound of the 30 s from `start` (ms) at 16 kHz; None when it could not be read.
+    pub fn sound(&self, media: &str, start: i64, stale: &(dyn Fn() -> bool + Sync)) -> Option<Vec<f32>> {
+        let player = &self.player;
+        let _ = std::fs::remove_file(&self.wav);
+        player.set_string("ao-pcm-file", &self.wav.to_string_lossy());
         player.set_string("start", &format!("{:.3}", start as f64 / 1000.0));
         player.set_string("end", &format!("{:.3}", (start + WINDOW_MS) as f64 / 1000.0));
         player.command(&["loadfile", media, "replace"]);
         // Started, then back to idle when the window is written.
         let begun = std::time::Instant::now();
-        while player.get_flag("idle-active").unwrap_or(true) && begun.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(100));
+        while player.get_flag("idle-active").unwrap_or(true) && begun.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        while !player.get_flag("idle-active").unwrap_or(false) && begun.elapsed() < Duration::from_secs(120) {
-            std::thread::sleep(Duration::from_millis(100));
+        while !player.get_flag("idle-active").unwrap_or(false) {
+            if stale() || begun.elapsed() > Duration::from_secs(120) {
+                player.command(&["stop"]);
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
-        if let Some(speech) = std::fs::read(wav).ok().and_then(|bytes| voice_speech(&bytes)) {
-            windows.push(Window { start, speech });
-        }
+        let wav = std::fs::read(&self.wav).ok()?;
+        let data = wav.windows(4).position(|w| w == b"data")? + 8;
+        let sound: Vec<f32> = wav.get(data..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+        (sound.len() >= voice::RATE * (WINDOW_MS / 1000) as usize / 2).then_some(sound)
     }
-    drop(player);
-    let _ = std::fs::remove_file(wav);
-    windows
+
+    /// Where people speak in it, by the voice model of the TV app
+    /// (stremio-mobile, core/src/voice.rs): loudness takes film music for speech.
+    fn window(&self, media: &str, start: i64, stale: &(dyn Fn() -> bool + Sync)) -> Option<Window> {
+        Some(Window { start, speech: voice::speech(&self.sound(media, start, stale)?, voice::RATE) })
+    }
 }
 
-/// Speech bins of a 16 kHz mono s16 WAV, by the voice model of the TV app
-/// (stremio-mobile, core/src/voice.rs): loudness takes film music for speech.
-fn voice_speech(wav: &[u8]) -> Option<Vec<bool>> {
-    let data = wav.windows(4).position(|w| w == b"data")? + 8;
-    let samples: Vec<f32> = wav.get(data..)?.chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
-    let speech = voice::speech(&samples, voice::RATE);
-    (speech.len() >= (WINDOW_MS / BIN) as usize / 2).then_some(speech)
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.wav);
+    }
+}
+
+/// The first of these subtitles to arrive: enough to know where to listen, not
+/// all of them, or the slowest addon would hold everything back.
+pub async fn anchor_texts(candidates: &[Candidate]) -> Vec<String> {
+    use futures::StreamExt;
+    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(15)).build() else { return vec![] };
+    let mut reading: futures::stream::FuturesUnordered<_> = candidates
+        .iter()
+        .take(ANCHOR_TEXTS)
+        .map(|c| (client.clone(), c.url.clone()))
+        .map(|(client, url)| async move { read(&client, &url).await })
+        .collect();
+    let mut texts = Vec::new();
+    while let Some(text) = reading.next().await {
+        texts.extend(text.filter(|t| parse(t).len() >= DIALOGUE_CUES));
+        if texts.len() >= ENOUGH_TEXTS {
+            break;
+        }
+    }
+    texts
+}
+
+async fn read(client: &reqwest::Client, url: &str) -> Option<String> {
+    let bytes = client.get(url).send().await.ok()?.error_for_status().ok()?.bytes().await.ok()?;
+    (bytes.len() <= 2_097_152).then(|| decode(&bytes))
+}
+
+/// Listens after the point being watched, where the subtitles have dialogue,
+/// until one of them is sure of its place: two stretches are often enough.
+/// The rule of the TV and Android apps (tvSpeech.js, AutoSubtitles.kt).
+pub fn listen(media: &str, duration_ms: i64, position_ms: i64, texts: &[String], audio_id: Option<i64>, dir: &std::path::Path, stale: &(dyn Fn() -> bool + Sync)) -> Option<Vec<Window>> {
+    let captions: Vec<Vec<anchor::Cue>> = texts.iter().map(|t| parse(t).iter().map(|c| (c.start, c.end)).collect()).collect();
+    let starts = stretches(position_ms, duration_ms, &captions);
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let sure = |heard: &[Window]| {
+        let trial = Alignment::new(duration_ms, heard.to_vec());
+        heard.len() >= ANCHOR_WINDOWS && (texts.iter().any(|t| trial.evaluate(t).is_some()) || trial.anchored(&texts).is_some())
+    };
+    // The first two at once, then one more at a time.
+    let first = starts.len().min(ANCHOR_WINDOWS);
+    let mut heard = sample(media, &starts[..first], audio_id, dir, first, stale);
+    if sure(&heard) {
+        return Some(heard);
+    }
+    let sampler = Sampler::new(audio_id, dir.join("speech-window.wav"))?;
+    let mut failures = first - heard.len();
+    for &start in &starts[first..] {
+        if stale() || failures > 3 {
+            break;
+        }
+        let Some(window) = sampler.window(media, start, stale) else {
+            failures += 1;
+            continue;
+        };
+        heard.push(window);
+        heard.sort_by_key(|w| w.start);
+        if sure(&heard) {
+            return Some(heard);
+        }
+    }
+    None
+}
+
+/// Where to listen (ms), in order: stretches after `position` with dialogue in
+/// most of the subtitles. In a quiet part several in a row say nothing about
+/// the timing.
+fn stretches(position: i64, duration: i64, subtitles: &[Vec<anchor::Cue>]) -> Vec<i64> {
+    // Films open with logos and music: nobody speaks yet.
+    const OPENING_MS: i64 = 120_000;
+    const AHEAD: i64 = 80;
+    // Neither silence nor talk without a pause lines up.
+    const TALK: std::ops::RangeInclusive<f64> = 0.25..=0.85;
+    const PAL: f64 = 25.0 / 23.976;
+    let from = position.max(OPENING_MS).min(duration - WINDOWS as i64 * WINDOW_MS).max(0);
+    let all: Vec<i64> = (0..AHEAD).map(|i| from + i * WINDOW_MS).filter(|at| at + WINDOW_MS <= duration).collect();
+    // The same film at 24 and at 25 fps has subtitles minutes apart late in
+    // it. Which speed this file has is not known yet: each has its say.
+    let end = |cues: &[anchor::Cue]| cues.last().map_or(0.0, |c| c.1);
+    let (fast, slow): (Vec<_>, Vec<_>) = subtitles.iter().partition(|cues| subtitles.iter().any(|other| (end(other) - end(cues) * PAL).abs() < 10_000.0));
+    let talks = |cues: &[anchor::Cue], at: i64| {
+        let (a, b) = (at as f64, (at + WINDOW_MS) as f64);
+        let covered: f64 = cues.iter().map(|c| (c.1.min(b) - c.0.max(a)).max(0.0)).sum();
+        TALK.contains(&(covered / WINDOW_MS as f64))
+    };
+    let most = |group: &[&Vec<anchor::Cue>], at: i64| group.is_empty() || group.iter().filter(|cues| talks(cues, at)).count() * 2 > group.len();
+    let talk: Vec<i64> = all.iter().copied().filter(|at| !subtitles.is_empty() && most(&fast, *at) && most(&slow, *at)).collect();
+    let mut chosen = if talk.len() < 4 { all } else { talk };
+    chosen.truncate(WINDOWS);
+    chosen
 }
 
 // ---- Selection ----
@@ -473,7 +597,7 @@ pub async fn human(service: &str, imdb: &str, duration_ms: i64, filename: Option
     if !imdb.starts_with("tt") {
         return vec![];
     }
-    let client = match reqwest::Client::builder().timeout(Duration::from_secs(20)).build() {
+    let client = match reqwest::Client::builder().connect_timeout(SERVICE_CONNECT).timeout(Duration::from_secs(20)).build() {
         Ok(c) => c,
         Err(_) => return vec![],
     };
@@ -555,11 +679,7 @@ impl Checker {
         for batch in todo.chunks(4) {
             let texts = futures::future::join_all(batch.iter().map(|c| {
                 let client = client.clone();
-                async move {
-                    let response = client.get(&c.url).send().await.ok()?.error_for_status().ok()?;
-                    let bytes = response.bytes().await.ok()?;
-                    (bytes.len() <= 2_097_152).then(|| decode(&bytes))
-                }
+                async move { read(&client, &c.url).await }
             }))
             .await;
             for (c, text) in batch.iter().zip(texts) {
@@ -624,6 +744,15 @@ mod tests {
             }
         }
         Window { start, speech }
+    }
+
+    #[test]
+    fn listens_where_there_is_dialogue() {
+        // Lines half of the time, but none from minute 10 to 15.
+        let cues: Vec<anchor::Cue> = (0..1500).map(|i| i as f64 * 4000.0).filter(|t| !(600_000.0..900_000.0).contains(t)).map(|t| (t, t + 2000.0)).collect();
+        assert_eq!(stretches(600_000, 6_000_000, &[cues.clone(), cues])[0], 900_000);
+        assert_eq!(stretches(600_000, 6_000_000, &[])[..2], [600_000, 630_000]);
+        assert!(stretches(5_999_000, 6_000_000, &[]).iter().all(|at| at + WINDOW_MS <= 6_000_000));
     }
 
     #[test]

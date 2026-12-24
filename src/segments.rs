@@ -1,7 +1,7 @@
 //! Skip segments (recap, intro, credits) of an episode, in milliseconds.
 //! Sources, best first: marks made on this PC, the companion service (its
 //! marks, audio fingerprint detection, IntroDB and TheIntroDB) or, without
-//! it, TheIntroDB directly. The same rules as the web and TV apps.
+//! it, TheIntroDB and then IntroDB directly. The same rules as the web and TV apps.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -91,12 +91,12 @@ fn from_list(list: &Value) -> Vec<Segment> {
         .collect()
 }
 
-/// TheIntroDB (skipdb.tv) answer.
-fn from_skipdb(data: &Value) -> Vec<Segment> {
+/// The segments of a TheIntroDB (skipdb.tv) or IntroDB (introdb.app) answer.
+fn from_database(segments: &Value) -> Vec<Segment> {
     TYPES
         .iter()
         .filter_map(|kind| {
-            let item = &data["segments"][kind];
+            let item = &segments[kind];
             if item.is_null() || item["match"] == "out-of-range" {
                 return None;
             }
@@ -113,7 +113,13 @@ pub async fn remote(episode: String, duration_ms: f64, media: Option<String>, on
     let Some((imdb, season, number)) = parse_episode(&episode) else { return };
     let skipdb = || async {
         let url = format!("https://api.skipdb.tv/api/segments?imdb_id={imdb}&season={season}&episode={number}&duration={}", (duration_ms / 1000.0).round());
-        crate::companion::get_json(&url, 10).await.map(|d| from_skipdb(&d)).unwrap_or_default()
+        let known = crate::companion::get_json(&url, 10).await.map(|d| from_database(&d["segments"])).unwrap_or_default();
+        if known.iter().any(|s| s.kind == "intro") {
+            return known;
+        }
+        let url = format!("https://api.introdb.app/segments?imdb_id={imdb}&season={season}&episode={number}");
+        let more = crate::companion::get_json(&url, 10).await.map(|d| from_database(&d)).unwrap_or_default();
+        merge(&[&known, &more])
     };
     let Some(base) = crate::companion::url() else {
         on_update(skipdb().await, "none".into());
@@ -206,6 +212,14 @@ mod tests {
         let list = vec![seg("outro", 1_200_000.0, 1_300_000.0)];
         assert!(matches!(offer_at(&list, 1_250_000.0, true), Some(Offer::Next)));
         assert!(offer_at(&list, 1_250_000.0, false).is_none());
+    }
+
+    #[test]
+    fn database_answers() {
+        let answer = json!({"imdb_id": "tt0903747", "intro": {"start_ms": 1000, "end_ms": 31000}, "recap": null, "outro": null});
+        assert_eq!(from_database(&answer), vec![seg("intro", 1000.0, 31000.0)]);
+        let far = json!({"intro": {"start_ms": 1000, "end_ms": 31000, "match": "out-of-range"}});
+        assert!(from_database(&far).is_empty());
     }
 
     #[test]

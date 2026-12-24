@@ -217,6 +217,9 @@ pub fn init(app: &App) {
     app.set_anime4k_index(ANIME4K.iter().position(|(k, _)| *k == config.anime4k).unwrap_or(0) as i32);
     app.set_hardware_decoding(config.hardware_decoding);
     app.set_discord(config.discord);
+    app.set_scenes(config.scenes);
+    app.set_sync_subtitles(config.sync_subtitles);
+    app.set_find_intros(config.find_intros);
     app.set_check_updates(config.check_updates);
     app.set_subgen_url(config.subgen_url.into());
     app.set_version(env!("CARGO_PKG_VERSION").into());

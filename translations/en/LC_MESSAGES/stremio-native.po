@@ -204,6 +204,18 @@ msgstr "Subgen"
 msgid "Integrações"
 msgstr "Integrations"
 
+msgid "Feito pelo app durante o vídeo"
+msgstr "Done by the app during the video"
+
+msgid "Sincronizar legendas pela voz"
+msgstr "Time subtitles to the voices"
+
+msgid "Cenas ao avançar"
+msgstr "Scenes while seeking"
+
+msgid "Achar a abertura pelo áudio"
+msgstr "Find intros by their sound"
+
 msgid "Mostrar o que estou assistindo no Discord"
 msgstr "Show what I am watching on Discord"
 

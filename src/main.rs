@@ -7,10 +7,12 @@ mod avatar;
 mod backend;
 mod companion;
 mod extras;
+mod faces;
 mod frames;
 mod i18n;
 mod images;
 mod integrations;
+mod intro;
 mod languages;
 mod lists;
 mod live;
@@ -574,8 +576,9 @@ fn wire(app: &App) {
 
     // Player
     app.on_toggle_pause(player::toggle_pause);
-    app.on_seek(player::seek);
+    app.on_seek(player::seek_bar);
     app.on_skip(player::skip);
+    app.on_pick_scene(player::pick_scene);
     app.on_set_volume(player::set_volume);
     app.on_toggle_mute(player::toggle_mute);
     app.on_select_audio(|id| player::select_audio(&id));
@@ -603,6 +606,9 @@ fn wire(app: &App) {
     app.on_load_subtitle(|text| player::load_subtitle(&text));
     app.on_pick_subtitle_file(player::pick_subtitle_file);
     app.on_set_xray(player::set_xray);
+    app.on_set_scenes(|on| settings::update(|s| s.scenes = on));
+    app.on_set_sync_subtitles(|on| settings::update(|s| s.sync_subtitles = on));
+    app.on_set_find_intros(|on| settings::update(|s| s.find_intros = on));
     app.on_channel_step(live::step);
     app.on_tune(|item| live::tune(&item.id));
 

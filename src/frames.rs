@@ -2,7 +2,9 @@
 //! strip of scenes when seeking by keys). From sprite sheets the companion
 //! service makes once for the whole video (POST /sprites), as on the web and
 //! TV; until those cover the video (or without the service), from a second,
-//! hidden mpv that shows the wanted time and writes that frame (vo=image).
+//! hidden mpv that writes the key frame before the wanted time (vo=image): no
+//! decoding up to the exact frame. What is played from a scene is that frame's
+//! own time ([`landing`]), so the video starts on the picture shown.
 
 use slint::{Rgba8Pixel, SharedPixelBuffer};
 use std::collections::HashMap;
@@ -15,9 +17,21 @@ use std::time::Duration;
 pub const BUCKET: f64 = 10.0;
 const WIDTH: u32 = 320;
 const MAX_FRAMES: usize = 64;
+/// Tries of one scene before leaving it blank.
+const MAX_TRIES: u32 = 3;
+/// A scene the viewer moved away from is given up after this long.
+const PATIENCE: Duration = Duration::from_millis(1200);
+const GIVE_UP: Duration = Duration::from_secs(15);
 const MAX_SHEETS: usize = 2;
 
 pub type Frame = SharedPixelBuffer<Rgba8Pixel>;
+
+/// A picture and the moment it shows (s).
+#[derive(Clone)]
+struct Scene {
+    frame: Frame,
+    time: f64,
+}
 
 struct Cue {
     start: f64,
@@ -29,7 +43,7 @@ struct Cue {
 #[derive(Default)]
 struct State {
     generation: u64,
-    frames: HashMap<u64, Frame>,
+    frames: HashMap<u64, Scene>,
     order: Vec<u64>,
     /// Sprite sheets: base URL, cues, and whether they cover the whole video.
     sprite_base: Option<String>,
@@ -37,8 +51,10 @@ struct State {
     sprites_done: bool,
     sheets: HashMap<String, Arc<image::RgbaImage>>,
     sheets_loading: Vec<String>,
-    grabber: Option<mpsc::Sender<u64>>,
-    failures: u32,
+    /// Times whose scenes are missing, the most wanted first.
+    wishes: Vec<f64>,
+    tries: HashMap<u64, u32>,
+    grabber: Option<mpsc::Sender<()>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -59,7 +75,7 @@ fn notify() {
 /// A new video: forgets the last one's frames and starts the sources.
 /// `media` is the address mpv plays; `companion_media` the one the service can read.
 pub fn start(generation: u64, media: String, companion_media: Option<String>, duration: f64, cache_key: String) {
-    let (tx, rx) = mpsc::channel::<u64>();
+    let (tx, rx) = mpsc::channel::<()>();
     with(|s| {
         *s = State { generation, grabber: Some(tx), ..Default::default() };
     });
@@ -75,46 +91,72 @@ pub fn stop() {
     with(|s| *s = State { generation: s.generation + 1, ..Default::default() });
 }
 
-/// The frame shown around `seconds`, asking for it when missing.
+/// Asks for the scenes at `times`, the most wanted first; earlier wishes are dropped.
+pub fn want(times: &[f64]) {
+    with(|s| {
+        if s.sprites_done {
+            return;
+        }
+        s.wishes = times
+            .iter()
+            .copied()
+            .filter(|t| !s.frames.contains_key(&bucket(*t)) && s.tries.get(&bucket(*t)).is_none_or(|n| *n < MAX_TRIES))
+            .collect();
+        if let Some(grabber) = s.grabber.as_ref().filter(|_| !s.wishes.is_empty()) {
+            let _ = grabber.send(());
+        }
+    });
+}
+
+/// The frame shown around `seconds` ([`want`] asks for the missing ones).
 pub fn at(seconds: f64) -> Option<Frame> {
     let wanted = bucket(seconds);
-    let (found, cue_sheet, grabber) = with(|s| {
+    let (found, cue_sheet) = with(|s| {
+        if let Some(scene) = s.frames.get(&wanted) {
+            return (Some(scene.frame.clone()), None);
+        }
         if s.sprites_done {
             if let Some(cue) = s.cues.iter().find(|c| seconds >= c.start && seconds < c.end).or_else(|| s.cues.last().filter(|c| seconds >= c.end)) {
-                let key = wanted;
-                if let Some(f) = s.frames.get(&key) {
-                    return (Some(f.clone()), None, None);
-                }
                 if let Some(sheet) = s.sheets.get(&cue.sheet).cloned() {
                     let (x, y, w, h) = cue.rect;
+                    let time = cue.start;
                     let frame = crop(&sheet, x, y, w, h);
                     if let Some(frame) = frame.clone() {
-                        remember(s, key, frame);
+                        remember(s, wanted, Scene { frame, time });
                     }
-                    return (frame, None, None);
+                    return (frame, None);
                 }
-                return (None, Some(cue.sheet.clone()), None);
+                return (None, Some(cue.sheet.clone()));
             }
         }
-        if let Some(f) = s.frames.get(&wanted) {
-            return (Some(f.clone()), None, None);
-        }
         // A frame at most 15 s away stands in while this one loads.
-        let near = s.frames.iter().filter(|(k, _)| k.abs_diff(wanted) <= 1).min_by_key(|(k, _)| k.abs_diff(wanted)).map(|(_, f)| f.clone());
-        let grabber = (s.failures < 3).then(|| s.grabber.clone()).flatten();
-        (near, None, grabber)
+        let near = s.frames.iter().filter(|(k, _)| k.abs_diff(wanted) <= 1).min_by_key(|(k, _)| k.abs_diff(wanted)).map(|(_, f)| f.frame.clone());
+        (near, None)
     });
     if let Some(sheet) = cue_sheet {
         load_sheet(sheet);
     }
-    if let Some(tx) = grabber {
-        let _ = tx.send(wanted);
-    }
     found
 }
 
-fn remember(s: &mut State, key: u64, frame: Frame) {
-    if s.frames.insert(key, frame).is_none() {
+/// The moment the picture for `seconds` shows; None while another stands in.
+pub fn time_of(seconds: f64) -> Option<f64> {
+    with(|s| s.frames.get(&bucket(seconds)).map(|scene| scene.time))
+}
+
+/// Where a seek to `target` lands: on the picture shown for it, a key frame
+/// that may be seconds before. Not when that would undo the step: the video
+/// was already past it (`origin`).
+pub fn landing(target: f64, pictured: Option<f64>, origin: f64) -> f64 {
+    match pictured {
+        Some(time) if !(target > origin && time <= origin) => time,
+        _ => target,
+    }
+}
+
+fn remember(s: &mut State, key: u64, scene: Scene) {
+    s.tries.remove(&key);
+    if s.frames.insert(key, scene).is_none() {
         s.order.push(key);
     }
     while s.order.len() > MAX_FRAMES {
@@ -233,10 +275,17 @@ fn load_sheet(name: String) {
 
 // ---- The hidden player ----
 
-fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<u64>) {
+fn pictures(dir: &PathBuf) -> Vec<PathBuf> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).map(|e| e.path());
+    files.filter(|p| p.extension().is_some_and(|x| x == "jpg")).collect()
+}
+
+fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<()>) {
     let current = || with(|s| s.generation) == generation;
     // Waits for the first wish: nothing runs for people who never seek.
-    let Ok(mut next) = rx.recv() else { return };
+    if rx.recv().is_err() {
+        return;
+    }
     let _ = std::fs::remove_dir_all(&dir);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -249,11 +298,11 @@ fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<u64>) {
         ("ao", "null"),
         ("aid", "no"),
         ("sid", "no"),
-        ("hwdec", "no"),
+        // Copied back to memory, where the pictures are scaled and written.
+        ("hwdec", if crate::settings::get().hardware_decoding { "auto-copy" } else { "no" }),
         ("pause", "yes"),
         ("idle", "yes"),
         ("keep-open", "always"),
-        ("hr-seek", "yes"),
         ("vf", &format!("scale={WIDTH}:-2")),
         ("cache", "yes"),
         ("demuxer-max-bytes", "8MiB"),
@@ -263,71 +312,64 @@ fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<u64>) {
         ("ytdl", "no"),
         ("config", "no"),
     ]);
-    let Ok(player) = player else {
-        with(|s| s.failures = 3);
-        return;
-    };
+    let Ok(player) = player else { return };
     player.command(&["loadfile", &media, "replace"]);
-    let written = |dir: &PathBuf| std::fs::read_dir(dir).map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "jpg")).count()).unwrap_or(0);
     // The file opens (or not) before any seek.
-    let opened = (0..200).any(|_| {
-        std::thread::sleep(Duration::from_millis(100));
+    let opened = (0..800).any(|_| {
+        std::thread::sleep(Duration::from_millis(25));
         player.get_f64("duration").is_some_and(|d| d > 0.0)
     });
     if !opened {
-        with(|s| s.failures = 3);
         return;
     }
-    let mut done: Vec<u64> = Vec::new();
-    loop {
-        // The latest wish first; older ones wait.
-        while let Ok(newer) = rx.try_recv() {
-            next = newer;
-        }
-        if !current() {
-            break;
-        }
-        if !done.contains(&next) && with(|s| !s.frames.contains_key(&next)) {
-            let before = written(&dir);
-            let time = next as f64 * BUCKET + BUCKET / 2.0;
-            player.command(&["seek", &format!("{time:.1}"), "absolute+exact"]);
-            let mut got = None;
-            for _ in 0..150 {
-                std::thread::sleep(Duration::from_millis(100));
-                if written(&dir) > before && !player.get_flag("seeking").unwrap_or(true) {
-                    // The newest file is this time's frame.
-                    got = std::fs::read_dir(&dir)
-                        .ok()
-                        .and_then(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "jpg")).max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok()))
-                        .map(|e| e.path());
-                    if got.is_some() {
-                        std::thread::sleep(Duration::from_millis(80));
-                        break;
-                    }
-                }
+    // The opening frame is written first: it must not pass for a scene.
+    let _ = (0..600).any(|_| {
+        std::thread::sleep(Duration::from_millis(25));
+        !pictures(&dir).is_empty() || !current()
+    });
+    while current() {
+        let Some(wish) = with(|s| (s.generation == generation).then(|| s.wishes.first().copied()).flatten()) else {
+            match rx.recv_timeout(Duration::from_secs(60)) {
+                Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => break,
             }
-            match got.and_then(|p| image::open(&p).ok()) {
-                Some(img) => {
-                    let frame = to_frame(img);
-                    with(|s| {
-                        if s.generation == generation {
-                            s.failures = 0;
-                            remember(s, next, frame);
-                        }
-                    });
-                    notify();
-                }
-                None => with(|s| s.failures += 1),
+        };
+        for old in pictures(&dir) {
+            let _ = std::fs::remove_file(old);
+        }
+        player.command(&["seek", &format!("{wish:.3}"), "absolute+keyframes"]);
+        let asked = std::time::Instant::now();
+        let mut scene = None;
+        let mut moved_away = false;
+        while scene.is_none() && asked.elapsed() < GIVE_UP && current() {
+            std::thread::sleep(Duration::from_millis(15));
+            if !player.get_flag("seeking").unwrap_or(true) {
+                // Half written, it does not open: tried again on the next turn.
+                let newest = pictures(&dir).into_iter().max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok());
+                scene = newest.and_then(|p| image::open(p).ok()).map(|picture| Scene {
+                    frame: to_frame(picture),
+                    time: player.get_f64("time-pos").unwrap_or(wish),
+                });
             }
-            done.push(next);
-            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-                let _ = std::fs::remove_file(entry.path());
+            if scene.is_none() && asked.elapsed() > PATIENCE && with(|s| !s.wishes.is_empty() && !s.wishes.contains(&wish)) {
+                moved_away = true;
+                break;
             }
         }
-        match rx.recv_timeout(Duration::from_secs(60)) {
-            Ok(n) => next = n,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(_) => break,
+        let arrived = scene.is_some();
+        with(|s| {
+            if s.generation != generation {
+                return;
+            }
+            s.wishes.retain(|w| *w != wish);
+            match scene {
+                Some(scene) => remember(s, bucket(wish), scene),
+                None if !moved_away => *s.tries.entry(bucket(wish)).or_default() += 1,
+                None => {}
+            }
+        });
+        if arrived {
+            notify();
         }
     }
     drop(player);
@@ -336,6 +378,14 @@ fn grab(generation: u64, media: String, dir: PathBuf, rx: mpsc::Receiver<u64>) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn lands_on_the_picture() {
+        assert_eq!(super::landing(100.0, Some(94.0), 60.0), 94.0);
+        assert_eq!(super::landing(100.0, Some(94.0), 95.0), 100.0);
+        assert_eq!(super::landing(80.0, Some(76.0), 95.0), 76.0);
+        assert_eq!(super::landing(100.0, None, 60.0), 100.0);
+    }
+
     #[test]
     fn sprite_vtt() {
         let cues = super::parse_vtt("WEBVTT\n\n00:00:00.000 --> 00:00:10.000\n0.jpg#xywh=0,0,160,90\n\n00:01:00.000 --> 00:01:10.000\n1.jpg#xywh=160,90,160,90\n");

@@ -1400,6 +1400,12 @@ export component App inherits Window {
     callback set-anime4k(int);
     callback set-hardware-decoding(bool);
     callback set-discord(bool);
+    in property <bool> scenes: true;
+    in property <bool> sync-subtitles: true;
+    in property <bool> find-intros: true;
+    callback set-scenes(bool);
+    callback set-sync-subtitles(bool);
+    callback set-find-intros(bool);
     callback set-check-updates(bool);
     callback set-subgen(string);
     callback set-default-sort(int);
@@ -1433,6 +1439,8 @@ export component App inherits Window {
     callback toggle-pause();
     callback seek(float);
     callback skip(float);
+    // A click on a scene of the strip (seconds).
+    callback pick-scene(float);
     callback set-volume(float);
     callback toggle-mute();
     callback select-audio(string);
@@ -2334,6 +2342,31 @@ export component App inherits Window {
                     }
 
                     SettingsGroup {
+                        title: @tr("Feito pelo app durante o vídeo");
+                        SwitchRow {
+                            first: true;
+                            label: @tr("Sincronizar legendas pela voz");
+                            checked: root.sync-subtitles;
+                            toggled => { root.set-sync-subtitles(self.checked); }
+                        }
+                        SwitchRow {
+                            label: @tr("Cenas ao avançar");
+                            checked: root.scenes;
+                            toggled => { root.set-scenes(self.checked); }
+                        }
+                        SwitchRow {
+                            label: @tr("X-Ray ao pausar (quem está em cena)");
+                            checked: root.xray-on;
+                            toggled => { root.set-xray(self.checked); }
+                        }
+                        SwitchRow {
+                            label: @tr("Achar a abertura pelo áudio");
+                            checked: root.find-intros;
+                            toggled => { root.set-find-intros(self.checked); }
+                        }
+                    }
+
+                    SettingsGroup {
                         title: @tr("Integrações");
                         SwitchRow {
                             first: true;
@@ -2777,6 +2810,7 @@ export component App inherits Window {
                 border-width: f.current ? 2px : 0;
                 border-color: Theme.accent;
                 Image { source: f.image; width: parent.width; height: parent.height; image-fit: cover; }
+                TouchArea { mouse-cursor: pointer; clicked => { root.pick-scene(f.time); } }
                 Rectangle {
                     y: parent.height - 18px;
                     height: 18px;
