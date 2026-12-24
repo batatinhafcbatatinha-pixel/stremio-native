@@ -675,7 +675,7 @@ impl Checker {
                 todo.push(c.clone());
             }
         }
-        let mut texts: Vec<(Candidate, String, bool)> = Vec::new();
+        let mut loaded: Vec<(Candidate, String, bool)> = Vec::new();
         for batch in todo.chunks(4) {
             let texts = futures::future::join_all(batch.iter().map(|c| {
                 let client = client.clone();
@@ -691,17 +691,17 @@ impl Checker {
                 let result = matched.and_then(|m| self.save(c, text.as_deref().unwrap_or_default(), m));
                 self.checked.insert(c.url.clone(), result);
                 if let Some(text) = text {
-                    texts.push((c.clone(), text, fits));
+                    loaded.push((c.clone(), text, fits));
                 }
             }
         }
         // Those that did not fit on their own: beside the first one sure of its
         // place, which then also serves the other languages.
-        if self.beside.is_none() && texts.iter().any(|(_, _, fits)| !fits) {
-            texts.sort_by_key(|(_, _, fits)| !fits);
-            let texts: Vec<&str> = texts.iter().take(ANCHOR_TEXTS).map(|(_, t, _)| t.as_str()).collect();
+        if self.beside.is_none() && loaded.iter().any(|(_, _, fits)| !fits) {
+            loaded.sort_by_key(|(_, _, fits)| !fits);
+            let texts: Vec<&str> = loaded.iter().take(ANCHOR_TEXTS).map(|(_, t, _)| t.as_str()).collect();
             self.beside = self.alignment.anchored(&texts);
-            for (c, text, _) in texts.iter().filter(|(_, _, fits)| !fits) {
+            for (c, text, _) in loaded.iter().filter(|(_, _, fits)| !fits) {
                 if let Some(m) = self.beside.as_ref().and_then(|b| b.evaluate(text)).filter(|m| m.cuts <= 1) {
                     let result = self.save(c, text, m);
                     self.checked.insert(c.url.clone(), result);
