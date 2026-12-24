@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
 
 jobs:
   build:
@@ -71,7 +71,8 @@ jobs:
       - name: Tests (Linux)
         if: runner.os == 'Linux'
         working-directory: stremio-native
-        run: cargo test --release
+        shell: bash
+        run: cargo test --release 2>&1 | tee ../build.log
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -79,12 +80,15 @@ jobs:
         shell: pwsh
         env:
           JOBS: "4"
-        run: ./package.ps1
+        run: |
+          ./package.ps1 2>&1 | Tee-Object -FilePath ../build.log
+          exit $LASTEXITCODE
 
       - name: Package (Linux, macOS)
         if: runner.os != 'Windows'
         working-directory: stremio-native
-        run: sh packaging/package.sh
+        shell: bash
+        run: sh packaging/package.sh 2>&1 | tee ../build.log
 
       - name: Open the packed app (Linux)
         if: runner.os == 'Linux'
@@ -111,6 +115,19 @@ jobs:
           log="$HOME/Library/Application Support/stremio-native/stremio-native.log"
           cat "$log"
           grep -q "first frame" "$log"
+
+      # The errors on the run's page, readable without opening the log.
+      - name: Errors
+        if: failure()
+        shell: bash
+        run: |
+          [ -f build.log ] || exit 0
+          tr -d '\r\000' < build.log | grep -aE -A9 "^error|panicked at|FAILED|^ld:|undefined reference" | head -c 24000 > errors.txt
+          [ -s errors.txt ] || tail -n 40 build.log | tr -d '\r\000' > errors.txt
+          split -C 3800 errors.txt part.
+          for part in $(ls part.* | head -n 8); do
+            echo "::error::$(sed -e 's/%/%25/g' "$part" | awk '{printf "%s%%0A", $0}')"
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
