@@ -26,7 +26,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # (default-tls: Windows SChannel and CNG, no C toolchain needed).
 librqbit = { version = "8", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
 # X-Ray's two face models (src/faces.rs), run by the CPU: pure Rust, no DLL.
-rten = { version = "0.28", default-features = false, features = ["onnx_format"] }
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "random"] }
 rten-tensor = "0.28"
 discord-rich-presence = "0.2"
 # Watch party rooms of the companion service (plain ws:// on the local network).
