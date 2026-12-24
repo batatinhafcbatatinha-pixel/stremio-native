@@ -9,6 +9,10 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      systems:
+        description: JSON list of runners
+        type: string
 
 permissions:
   contents: read
@@ -21,14 +25,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2025
-            package: stremio-native-windows-x64.zip
-          - os: ubuntu-24.04
-            package: stremio-native-linux-x86_64.tar.gz
-          - os: macos-15
-            package: stremio-native-macos-arm64.zip
+        os: ${{ fromJSON(inputs.systems || '["windows-2025", "ubuntu-24.04", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      PACKAGE: ${{ startsWith(matrix.os, 'windows') && 'stremio-native-windows-x64.zip' || startsWith(matrix.os, 'ubuntu') && 'stremio-native-linux-x86_64.tar.gz' || 'stremio-native-macos-arm64.zip' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,7 +131,7 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.package }}
-          path: stremio-native/dist/${{ matrix.package }}
+          name: ${{ env.PACKAGE }}
+          path: stremio-native/dist/${{ env.PACKAGE }}
           if-no-files-found: error
           retention-days: 7
