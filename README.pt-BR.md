@@ -48,6 +48,7 @@ Os temas do Stremio, os do fork (Cinema, AMOLED, Shinobi, Código, Vila da Folha
 - Legendas sempre no tempo, legendas feitas por pessoas, por arquivo (arrastar e soltar funciona) ou link, e legendas por IA.
 - Idioma de áudio e legenda lembrado por série ou filme.
 - Fontes ordenadas por Melhor combinação, e a próxima no mesmo idioma quando uma falha.
+- Bandeiras em cada fonte com os idiomas do áudio, lidos do que o addon escreveu. Se ele não diz nada, vale o idioma original do título (Wikidata).
 - Desligar um addon sem remover, e ver quais não responderam.
 - Painel técnico, HDR direto ou convertido, velocidade de 0,25x a 3x, saltos de 1 a 30 segundos, repetição A-B, quadro a quadro e atalhos que você pode mudar.
 - Anime4K (modos A, B, C e as versões rápidas), decodificação por hardware e o seu próprio `mpv.conf`.

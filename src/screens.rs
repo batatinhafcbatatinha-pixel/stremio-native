@@ -93,6 +93,8 @@ struct Screens {
     /// Seeders each torrent has now, and the torrents already asked about.
     seeders: HashMap<String, u32>,
     seeders_asked: std::collections::HashSet<String>,
+    /// The language each title was made in; None while unknown.
+    originals: HashMap<String, Option<String>>,
     /// Sources that sent a debrid service's "not ready yet" clip this session.
     not_ready: std::collections::HashSet<String>,
     board_seen: bool,
@@ -1284,6 +1286,29 @@ fn refresh_details() {
     show_ends();
     show_sources();
     count_seeders();
+    ask_original();
+}
+
+/// A source that names no language is heard in the one the title was made in:
+/// asked once per title, and the rows then get their flags.
+fn ask_original() {
+    let Some(id) = s(|s| {
+        let id = s.rows_for.clone();
+        (!s.sources.is_empty() && !id.is_empty() && !s.originals.contains_key(&id)).then(|| {
+            s.originals.insert(id.clone(), None);
+            id
+        })
+    }) else { return };
+    crate::runtime().spawn(async move {
+        let language = stremio_mobile::app::languages_heard::original(&id).await;
+        let _ = slint::invoke_from_event_loop(move || {
+            if language.is_none() {
+                return;
+            }
+            s(|s| s.originals.insert(id, language));
+            show_sources();
+        });
+    });
 }
 
 /// Marks the torrents that the seeders there are now cannot feed: they would
@@ -1362,9 +1387,6 @@ fn badges(info: &StreamInfo) -> String {
     if let Some(n) = info.seeders {
         parts.push(format!("{n} seeders"));
     }
-    if info.portuguese_audio {
-        parts.push("Áudio PT".into());
-    }
     if info.pack {
         parts.push("Pacote".into());
     }
@@ -1379,6 +1401,7 @@ pub fn show_sources() {
     app.set_source_addons(model(chips));
     app.set_source_sorts(model(SORTS.iter().enumerate().map(|(i, (_, _, name))| Choice { label: (*name).into(), selected: i == sort }).collect()));
     let list = s(|s| {
+        let original = s.originals.get(&s.rows_for).cloned().flatten();
         let chosen: Vec<&RawSource> = s.sources.iter().filter(|r| !r.hidden && (filter == 0 || addons.get(filter - 1) == Some(&r.addon))).collect();
         let infos: Vec<StreamInfo> = chosen.iter().map(|r| r.info.clone()).collect();
         let speed = settings::speed_mbps();
@@ -1440,6 +1463,7 @@ pub fn show_sources() {
                     } else {
                         badges(&r.info).into()
                     },
+                    flags: model(if r.external { Vec::new() } else { crate::flags::of(&format!("{}\n{}", r.name, r.description), original.as_deref()) }),
                     best: !r.external && Some(i) == best && infos.len() > 1,
                     torrent: r.info.torrent,
                     debrid: r.info.debrid == Some(Debrid::Cached),

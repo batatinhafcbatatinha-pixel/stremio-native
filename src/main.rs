@@ -8,6 +8,7 @@ mod backend;
 mod companion;
 mod extras;
 mod faces;
+mod flags;
 mod frames;
 mod i18n;
 mod images;

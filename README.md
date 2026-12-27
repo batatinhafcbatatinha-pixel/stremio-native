@@ -48,6 +48,7 @@ Stremio's themes, the fork's (Cinema, AMOLED, Shinobi, Código, Vila da Folha) o
 - Subtitles that stay in sync, subtitles made by people, from a file (drag and drop works) or a link, and AI subtitles.
 - Audio and subtitle language remembered per series or film.
 - Best match sorting for sources, and the next source in the same language when one fails.
+- Flags on each source for its audio languages, read from what the addon wrote. When it says nothing, the title's original language is used (Wikidata).
 - Turn an addon off without removing it, and see which ones didn't answer.
 - Technical panel, HDR passthrough or tone mapping, speed from 0.25x to 3x, seek steps from 1 to 30 seconds, A-B repeat, frame by frame and shortcuts you can change.
 - Anime4K (modes A, B, C and their fast versions), hardware decoding and your own `mpv.conf`.

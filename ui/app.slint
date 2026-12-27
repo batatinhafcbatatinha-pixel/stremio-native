@@ -265,6 +265,44 @@ component PreferenceSlider inherits Rectangle {
     }
 }
 
+component FlagMark inherits Rectangle {
+    in property <string> language;
+    width: 24px;
+    height: 16px;
+    border-radius: 2px;
+    clip: true;
+    Image {
+        width: 100%;
+        height: 100%;
+        accessible-label: root.language;
+        source: root.language == "en" ? @image-url("../images/flags/en.svg")
+            : root.language == "cs" ? @image-url("../images/flags/cs.svg")
+            : root.language == "da" ? @image-url("../images/flags/da.svg")
+            : root.language == "de" ? @image-url("../images/flags/de.svg")
+            : root.language == "es" ? @image-url("../images/flags/es.svg")
+            : root.language == "es-MX" ? @image-url("../images/flags/es-MX.svg")
+            : root.language == "fi" ? @image-url("../images/flags/fi.svg")
+            : root.language == "fr" ? @image-url("../images/flags/fr.svg")
+            : root.language == "hi" ? @image-url("../images/flags/hi.svg")
+            : root.language == "hu" ? @image-url("../images/flags/hu.svg")
+            : root.language == "it" ? @image-url("../images/flags/it.svg")
+            : root.language == "ja" ? @image-url("../images/flags/ja.svg")
+            : root.language == "ko" ? @image-url("../images/flags/ko.svg")
+            : root.language == "nl" ? @image-url("../images/flags/nl.svg")
+            : root.language == "no" ? @image-url("../images/flags/no.svg")
+            : root.language == "pl" ? @image-url("../images/flags/pl.svg")
+            : root.language == "pt-BR" ? @image-url("../images/flags/pt-BR.svg")
+            : root.language == "pt-PT" ? @image-url("../images/flags/pt-PT.svg")
+            : root.language == "ro" ? @image-url("../images/flags/ro.svg")
+            : root.language == "ru" ? @image-url("../images/flags/ru.svg")
+            : root.language == "sv" ? @image-url("../images/flags/sv.svg")
+            : root.language == "tr" ? @image-url("../images/flags/tr.svg")
+            : root.language == "uk" ? @image-url("../images/flags/uk.svg")
+            : root.language == "zh" ? @image-url("../images/flags/zh.svg")
+            : @image-url("../images/flags/el.svg");
+    }
+}
+
 component Glyph inherits Path {
     in property <string> icon;
     in property <bool> filled;
@@ -313,6 +351,12 @@ export struct Episode {
     watched: bool,
 }
 
+// A language a source is heard in: its flag, or `code` when there is no drawing.
+export struct Flag {
+    language: string,
+    code: string,
+}
+
 export struct Source {
     external: bool,
     service: string,
@@ -322,6 +366,7 @@ export struct Source {
     name: string,
     description: string,
     badges: string,
+    flags: [Flag],
     best: bool,
     torrent: bool,
     debrid: bool,
@@ -2663,7 +2708,15 @@ export component App inherits Window {
                                         horizontal-stretch: 1;
                                         alignment: center;
                                         spacing: 4px;
-                                        Text { text: s.name; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; }
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text { text: s.name; color: Theme.text; font-size: 16px; font-weight: 600; overflow: elide; horizontal-stretch: 1; }
+                                            for flag in s.flags: VerticalLayout {
+                                                alignment: center;
+                                                if flag.code == "": FlagMark { language: flag.language; }
+                                                if flag.code != "": Text { text: flag.code; color: Theme.dim; font-size: 12px; font-weight: 700; }
+                                            }
+                                        }
                                         Text { text: s.addon + (s.description == "" ? "" : "  ·  " + s.description); color: Theme.dim; font-size: 14px; wrap: word-wrap; max-height: 36px; overflow: elide; }
                                         if s.best || s.badges != "": HorizontalLayout {
                                             spacing: 8px;
