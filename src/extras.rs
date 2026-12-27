@@ -374,19 +374,26 @@ fn show_picks() {
     app.set_home_picks(model_of(rows));
 }
 
-/// "Similar titles" and "More from <director>" on a details page.
+/// The franchise, "Similar titles" and "More from <director>" on a details page.
 pub fn detail_rows(kind: &str, id: &str) {
     let (kind, id) = (kind.to_owned(), id.to_owned());
     let items = backend::library_entries();
     crate::runtime().spawn(async move {
-        let similar = taste::similar(&kind, &id, items.clone(), 12).await;
-        let director = if kind == "movie" { taste::more_from_director(&id, items, 20).await } else { (None, vec![]) };
+        let film = kind == "movie";
+        let (similar, director, franchise) = tokio::join!(
+            taste::similar(&kind, &id, items.clone(), 12),
+            async { if film { taste::more_from_director(&id, items.clone(), 20).await } else { (None, vec![]) } },
+            async { if film { taste::franchise(&id, items.clone()).await } else { vec![] } },
+        );
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = app() else { return };
             if crate::screens::detail_meta().1 != id {
                 return;
             }
             let mut rows = Vec::new();
+            if !franchise.is_empty() {
+                rows.push(row(&tr("Da mesma franquia"), franchise.iter().map(pick_item).collect()));
+            }
             if !similar.is_empty() {
                 rows.push(row(&tr("Títulos parecidos"), similar.iter().map(pick_item).collect()));
             }

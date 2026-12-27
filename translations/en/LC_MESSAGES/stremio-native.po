@@ -1244,3 +1244,6 @@ msgstr "Your own shaders"
 
 msgid "Arquivos .glsl do mpv na pasta shaders de {}"
 msgstr "mpv .glsl files in the shaders folder of {}"
+
+msgid "Da mesma franquia"
+msgstr "Same franchise"

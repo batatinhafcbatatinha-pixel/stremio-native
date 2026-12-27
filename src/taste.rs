@@ -230,6 +230,12 @@ pub async fn similar(kind: &str, id: &str, items: Vec<LibEntry>, limit: usize) -
     score(&found, &profile, &excluded).iter().filter_map(|m| pick(m, &HashSet::new())).take(limit).collect()
 }
 
+/// The other films of the film's franchise, oldest first (watched ones marked).
+pub async fn franchise(id: &str, items: Vec<LibEntry>) -> Vec<Pick> {
+    let seen = seen_ids(&items);
+    stremio_mobile::app::franchise::of(id, !crate::i18n::english()).await.iter().filter_map(|m| pick(m, &seen)).collect()
+}
+
 /// The director's other films, oldest first (watched ones marked).
 pub async fn more_from_director(id: &str, items: Vec<LibEntry>, limit: usize) -> (Option<String>, Vec<Pick>) {
     if !is_imdb(id) {
