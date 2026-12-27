@@ -5,6 +5,7 @@
 
 use regex::Regex;
 use std::sync::LazyLock;
+use stremio_mobile::app::seeders;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Debrid {
@@ -171,6 +172,19 @@ impl StreamInfo {
         Some(size * 8.0 / (runtime / 1000.0) / 1e6).filter(|m| *m > 0.3 && *m < 150.0)
     }
 
+    /// Whether `seeders`, counted now, cannot feed this torrent (the addon's
+    /// own number says how far that count is trusted). mpv decodes every
+    /// format, so on a computer nothing else makes a source useless.
+    pub fn starved(&self, seeders: u32, listed: Option<u32>, runtime_ms: Option<u64>) -> bool {
+        let mbps = self.bitrate_mbps(runtime_ms).unwrap_or(match self.resolution.unwrap_or(480) {
+            r if r >= 2160 => 20.0,
+            r if r >= 1080 => 8.0,
+            r if r >= 720 => 4.0,
+            _ => 1.5,
+        });
+        self.torrent && self.debrid != Some(Debrid::Cached) && seeders::too_few(seeders, listed.unwrap_or(0), mbps)
+    }
+
     fn uncached_torrent(&self) -> bool {
         self.debrid != Some(Debrid::Cached) && (self.torrent || self.seeders.is_some())
     }
@@ -312,6 +326,16 @@ mod tests {
         // The phone case: 9.3 GB 4K with 19 seeders stopped every few seconds.
         let all = [torrent(2160, 9.3, 19), torrent(1080, 3.9, 69)];
         assert_eq!(rank(&all, Sort::Best, Some(92 * 60_000), 60.0)[0], 1);
+    }
+
+    #[test]
+    fn starved_by_the_seeders_there_are_now() {
+        let remux = torrent(1080, 25.0, 5);
+        let film = Some(92 * 60_000);
+        assert!(remux.starved(1, Some(5), film));
+        assert!(!remux.starved(20, Some(5), film));
+        assert!(!remux.starved(1, Some(80), film));
+        assert!(!StreamInfo { debrid: Some(Debrid::Cached), ..remux }.starved(0, Some(5), film));
     }
 
     #[test]
