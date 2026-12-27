@@ -46,6 +46,12 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
     &stremio_mobile::app::env::TOKIO
 }
 
+/// "Termina às 22:47", with this much left and playing from now.
+pub fn ends_at(seconds: f64) -> String {
+    let end = chrono::Local::now() + chrono::Duration::milliseconds((seconds.max(0.0) * 1000.0) as i64);
+    i18n::trf("Termina às {}", &[&end.format("%H:%M").to_string()])
+}
+
 pub fn clock(seconds: f32) -> String {
     let s = seconds.max(0.0) as u64;
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
@@ -393,6 +399,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ticks.start(slint::TimerMode::Repeated, Duration::from_millis(250), player::tick);
     let link_poll = slint::Timer::default();
     link_poll.start(slint::TimerMode::Repeated, Duration::from_secs(3), screens::poll_link);
+    let ends = slint::Timer::default();
+    ends.start(slint::TimerMode::Repeated, Duration::from_secs(10), screens::show_ends);
     // The splash goes once the home has rows, or after a few seconds anyway.
     {
         let weak = app.as_weak();

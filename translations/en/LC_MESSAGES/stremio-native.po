@@ -1211,3 +1211,6 @@ msgstr "Off"
 
 msgid "Não está funcionando"
 msgstr "Not working"
+
+msgid "Termina às {}"
+msgstr "Ends at {}"

@@ -628,6 +628,12 @@ pub fn tick() {
     let loaded = duration > 0.0;
     app.set_position(position as f32);
     app.set_duration(duration as f32);
+    let ends = if loaded && !p(|p| p.live) && !app.get_channel_mode() {
+        crate::ends_at((duration - position) / mpv.get_f64("speed").filter(|s| *s > 0.0).unwrap_or(1.0))
+    } else {
+        String::new()
+    };
+    app.set_ends_at(ends.into());
     app.set_paused(paused);
     app.set_buffered(mpv.get_f64("demuxer-cache-time").unwrap_or(0.0) as f32);
     app.set_volume(mpv.get_f64("volume").unwrap_or(100.0) as f32);

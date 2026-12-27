@@ -44,6 +44,8 @@ struct Detail {
     season: Option<i64>,
     videos: Vec<Value>,
     runtime_ms: Option<u64>,
+    /// Milliseconds left of the chosen video, from where it stopped.
+    remaining: Option<u64>,
     images: [String; 3],
     genres: Vec<String>,
     cast: Vec<String>,
@@ -1041,6 +1043,7 @@ pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
     app.set_detail_logo(Image::default());
     app.set_detail_poster(Image::default());
     app.set_detail_info("".into());
+    app.set_detail_ends("".into());
     app.set_detail_genres("".into());
     app.set_detail_description("".into());
     app.set_detail_credits(model(vec![]));
@@ -1265,8 +1268,10 @@ fn refresh_details() {
     s(|s| {
         s.sources = sources;
         s.sources_loading = loading > 0;
+        s.detail.remaining = view["remaining"].as_u64();
         hide_starved(s);
     });
+    show_ends();
     show_sources();
     count_seeders();
 }
@@ -1316,6 +1321,13 @@ fn count_seeders() {
             show_sources();
         });
     });
+}
+
+/// "Termina às 22:47", for the chosen video if it starts now.
+pub fn show_ends() {
+    let Some(app) = app() else { return };
+    let ends = s(|s| s.detail.remaining).map(|ms| crate::ends_at(ms as f64 / 1000.0)).unwrap_or_default();
+    app.set_detail_ends(ends.into());
 }
 
 fn badges(info: &StreamInfo) -> String {

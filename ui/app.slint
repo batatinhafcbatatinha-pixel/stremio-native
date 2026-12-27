@@ -1332,6 +1332,7 @@ export component App inherits Window {
     in property <image> detail-logo;
     in property <image> detail-poster;
     in property <string> detail-info;
+    in property <string> detail-ends;
     in property <string> detail-genres;
     in property <string> detail-description;
     in property <[Credit]> detail-credits;
@@ -1421,6 +1422,7 @@ export component App inherits Window {
     in property <bool> paused;
     in property <float> position;
     in property <float> duration;
+    in property <string> ends-at;
     in property <float> buffered;
     in property <bool> loading;
     in property <string> loading-detail;
@@ -2606,6 +2608,7 @@ export component App inherits Window {
                             Text { text: root.streams-title; color: Theme.text; font-size: 17px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
                             if !root.detail-series: IconButton { icon: Icons.close; label: @tr("Fechar"); size: 32px; clicked => { root.sources-open = false; } }
                         }
+                        if root.detail-ends != "" && root.sources.length > 0: Text { text: root.detail-ends; color: Theme.dim; font-size: 14px; }
                         if root.sources.length > 1 || root.source-addons.length > 2: HorizontalLayout {
                             spacing: 8px;
                             alignment: start;
@@ -2847,6 +2850,7 @@ export component App inherits Window {
                 padding-bottom: root.pip ? 4px : 12px;
                 alignment: end;
                 spacing: 2px;
+                if !root.pip && root.ends-at != "": Text { text: root.ends-at; color: #ffffffb3; font-size: 13px; horizontal-alignment: right; }
                 HorizontalLayout {
                     spacing: 12px;
                     if !root.pip: Text { text: root.clock(root.position); color: white; vertical-alignment: center; }
