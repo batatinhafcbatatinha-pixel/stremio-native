@@ -62,6 +62,12 @@ struct Play {
     load_started: Option<Instant>,
     last_report: Option<Instant>,
     reported_paused: Option<bool>,
+    /// Since when it plays without a pause, until its first save.
+    playing_since: Option<Instant>,
+    saved_early: bool,
+    /// The torrent's first look, the last one and the bytes it sent (see `sends_nothing`).
+    sending: Option<(Instant, Instant, f64)>,
+    told_dead: bool,
     ended: bool,
     speed: Option<settings::SpeedSession>,
     buffering: bool,
@@ -365,6 +371,26 @@ fn fail(message: &str) {
         }
     }
     show_error(message);
+}
+
+/// Whether `fail` would go on to another source.
+fn has_next_source() -> bool {
+    let (source, mut tried, from_core) = p(|p| (p.source_at, p.tried.clone(), p.from_core));
+    let (Some(source), true, true) = (source, from_core, settings::get().auto_fallback) else { return false };
+    tried.push(source);
+    tried.len() <= 5 && screens::next_source(source, &tried).is_some()
+}
+
+/// A torrent whose peers send next to nothing: a film that starts takes 10-25 s,
+/// and less than 3 MB in 45 s is not one that will. Asked at every tick.
+fn sends_nothing(bytes_per_second: f64) -> bool {
+    let now = Instant::now();
+    p(|p| {
+        let (since, last, received) = p.sending.unwrap_or((now, now, 0.0));
+        let received = received + bytes_per_second * (now - last).as_secs_f64();
+        p.sending = Some((since, now, received));
+        received < 3e6 && now - since >= Duration::from_secs(45)
+    })
 }
 
 /// Plays a live channel (Live TV page; CH+/CH− keep the channel row).
@@ -727,6 +753,19 @@ pub fn tick() {
                 set_loading_detail(&trf("{} pares · {} MB/s", &[&peers.to_string(), &format!("{:.1}", bytes_per_second / 1e6)]));
             }
         }
+        if !loaded && !was_loaded && sends_nothing(torrent::stats(id).map_or(0.0, |(speed, _)| speed)) {
+            let message = tr("Quem compartilha esta fonte não está enviando quase nada. Escolha outra, com mais seeders.");
+            if has_next_source() {
+                p(|p| p.torrent = None);
+                crate::runtime().spawn(torrent::stop(id));
+                mpv.command(&["stop"]);
+                fail(&message);
+                return;
+            }
+            if !p(|p| std::mem::replace(&mut p.told_dead, true)) {
+                toast(&message);
+            }
+        }
     } else if !loaded || for_cache {
         // A link: what has arrived so far.
         let speed = mpv.get_f64("cache-speed").unwrap_or(0.0);
@@ -759,6 +798,15 @@ pub fn tick() {
         }
         if !paused {
             report_progress(false);
+        }
+        // The core writes it down every 3 minutes, and when told that the film
+        // plays: closed before that, it was not in "continue watching".
+        if paused || for_cache {
+            p(|p| p.playing_since = None);
+        } else if p(|p| !p.saved_early && p.playing_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10)) {
+            p(|p| p.saved_early = true);
+            report_progress(true);
+            backend::paused_changed(false);
         }
     }
     if loaded && mpv.get_flag("eof-reached").unwrap_or(false) && !p(|p| std::mem::replace(&mut p.ended, true)) {

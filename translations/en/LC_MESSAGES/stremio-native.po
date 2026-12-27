@@ -1247,3 +1247,6 @@ msgstr "mpv .glsl files in the shaders folder of {}"
 
 msgid "Da mesma franquia"
 msgstr "Same franchise"
+
+msgid "Quem compartilha esta fonte não está enviando quase nada. Escolha outra, com mais seeders."
+msgstr "Nobody sharing this source is sending enough. Choose another, with more seeders."
