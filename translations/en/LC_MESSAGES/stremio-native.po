@@ -1214,3 +1214,33 @@ msgstr "Not working"
 
 msgid "Termina às {}"
 msgstr "Ends at {}"
+
+msgid "Nitidez"
+msgstr "Sharpness"
+
+msgid "Desligada"
+msgstr "Off"
+
+msgid "Leve"
+msgstr "Light"
+
+msgid "Média"
+msgstr "Medium"
+
+msgid "Forte"
+msgstr "Strong"
+
+msgid "Normal"
+msgstr "Normal"
+
+msgid "Suavizar faixas de cor"
+msgstr "Smooth colour banding"
+
+msgid "Degraus que aparecem em céus e cenas escuras."
+msgstr "Steps that show in skies and dark scenes."
+
+msgid "Shaders próprios"
+msgstr "Your own shaders"
+
+msgid "Arquivos .glsl do mpv na pasta shaders de {}"
+msgstr "mpv .glsl files in the shaders folder of {}"

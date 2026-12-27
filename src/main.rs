@@ -560,6 +560,20 @@ fn wire(app: &App) {
         settings::update(|s| s.anime4k = mode.into());
         player::set_anime4k(mode);
     });
+    app.on_set_sharpness(|i| {
+        let level = screens::SHARPNESS.get(i.max(0) as usize).map_or("off", |(k, _)| *k);
+        settings::update(|s| s.sharpness = level.into());
+        player::set_sharpness(level);
+    });
+    app.on_set_debanding(|i| {
+        let level = screens::DEBANDING.get(i.max(0) as usize).map_or("normal", |(k, _)| *k);
+        settings::update(|s| s.debanding = level.into());
+        player::set_debanding(level);
+    });
+    app.on_set_own_shaders(|on| {
+        settings::update(|s| s.own_shaders = on);
+        player::set_own_shaders(on);
+    });
     app.on_set_hardware_decoding(|on| {
         settings::update(|s| s.hardware_decoding = on);
         player::set_hardware_decoding(on);

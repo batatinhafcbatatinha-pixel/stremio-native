@@ -1385,6 +1385,11 @@ export component App inherits Window {
     in property <string> login-error;
     in property <[string]> anime4k-modes;
     in property <int> anime4k-index;
+    in property <[string]> sharpness-levels;
+    in property <int> sharpness-index;
+    in property <[string]> debanding-levels;
+    in property <int> debanding-index;
+    in property <bool> own-shaders;
     in property <bool> hardware-decoding;
     in property <bool> discord;
     in property <bool> check-updates;
@@ -1399,6 +1404,9 @@ export component App inherits Window {
     callback login-link();
     callback logout();
     callback set-anime4k(int);
+    callback set-sharpness(int);
+    callback set-debanding(int);
+    callback set-own-shaders(bool);
     callback set-hardware-decoding(bool);
     callback set-discord(bool);
     in property <bool> scenes: true;
@@ -2163,6 +2171,21 @@ export component App inherits Window {
                             label: @tr("Anime4K");
                             hint: @tr("Aumenta a nitidez das animações.");
                             Select { options: root.anime4k-modes; index: root.anime4k-index; picked(i) => { root.set-anime4k(i); } }
+                        }
+                        SettingRow {
+                            label: @tr("Nitidez");
+                            Select { options: root.sharpness-levels; index: root.sharpness-index; picked(i) => { root.set-sharpness(i); } }
+                        }
+                        SettingRow {
+                            label: @tr("Suavizar faixas de cor");
+                            hint: @tr("Degraus que aparecem em céus e cenas escuras.");
+                            Select { options: root.debanding-levels; index: root.debanding-index; picked(i) => { root.set-debanding(i); } }
+                        }
+                        SwitchRow {
+                            label: @tr("Shaders próprios");
+                            hint: @tr("Arquivos .glsl do mpv na pasta shaders de {}", root.data-dir);
+                            checked: root.own-shaders;
+                            toggled => { root.set-own-shaders(self.checked); }
                         }
                         SwitchRow {
                             label: @tr("Decodificação por hardware");

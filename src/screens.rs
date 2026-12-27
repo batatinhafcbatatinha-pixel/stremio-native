@@ -36,6 +36,9 @@ pub const ANIME4K: [(&str, &str); 7] = [
     ("c-fast", "Modo C (rápido)"),
 ];
 
+pub const SHARPNESS: [(&str, &str); 4] = [("off", "Desligada"), ("light", "Leve"), ("medium", "Média"), ("strong", "Forte")];
+pub const DEBANDING: [(&str, &str); 3] = [("off", "Desligada"), ("normal", "Normal"), ("strong", "Forte")];
+
 #[derive(Default)]
 struct Detail {
     kind: String,
@@ -225,6 +228,13 @@ pub fn init(app: &App) {
     app.set_default_sort(sort as i32);
     app.set_anime4k_modes(model(ANIME4K.iter().map(|(_, name)| SharedString::from(crate::i18n::tr(name))).collect()));
     app.set_anime4k_index(ANIME4K.iter().position(|(k, _)| *k == config.anime4k).unwrap_or(0) as i32);
+    let names = |list: &[(&str, &str)]| model(list.iter().map(|(_, name)| SharedString::from(crate::i18n::tr(name))).collect());
+    let at = |list: &[(&str, &str)], key: &str| list.iter().position(|(k, _)| *k == key).unwrap_or(0) as i32;
+    app.set_sharpness_levels(names(&SHARPNESS));
+    app.set_sharpness_index(at(&SHARPNESS, &config.sharpness));
+    app.set_debanding_levels(names(&DEBANDING));
+    app.set_debanding_index(at(&DEBANDING, &config.debanding));
+    app.set_own_shaders(config.own_shaders);
     app.set_hardware_decoding(config.hardware_decoding);
     app.set_discord(config.discord);
     app.set_scenes(config.scenes);

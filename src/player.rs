@@ -170,8 +170,56 @@ fn anime4k_shaders(mode: &str) -> String {
         _ => &[],
     };
     let dir = shaders_dir();
+    let own = if settings::get().own_shaders { glsl_files(&own_shaders_dir()) } else { Vec::new() };
     let separator = if cfg!(windows) { ";" } else { ":" };
-    list.iter().map(|f| dir.join(f).to_string_lossy().into_owned()).collect::<Vec<_>>().join(separator)
+    list.iter().map(|f| dir.join(f)).chain(own).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join(separator)
+}
+
+/// Where the user puts shaders of their own; they run after Anime4K's.
+fn own_shaders_dir() -> PathBuf {
+    settings::data_dir().join("shaders")
+}
+
+/// The folder's shaders, by name: a number in front puts them in order.
+fn glsl_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glsl")) && path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Turns the user's own shaders on or off; read from the folder each time.
+pub fn set_own_shaders(on: bool) {
+    if on {
+        let _ = std::fs::create_dir_all(own_shaders_dir());
+    }
+    set_anime4k(&settings::get().anime4k);
+}
+
+/// mpv's unsharp mask: over 1 it draws halos around everything.
+pub fn set_sharpness(level: &str) {
+    if let Some(mpv) = mpv() {
+        mpv.set_string("sharpen", match level {
+            "light" => "0.25",
+            "medium" => "0.5",
+            "strong" => "1",
+            _ => "0",
+        });
+    }
+}
+
+pub fn set_debanding(level: &str) {
+    let Some(mpv) = mpv() else { return };
+    mpv.set_string("deband", if level == "off" { "no" } else { "yes" });
+    // mpv's own numbers are 1 pass and a threshold of 48; a second pass
+    // reaches the wide steps of heavily compressed files.
+    let (passes, threshold) = if level == "strong" { ("2", "64") } else { ("1", "48") };
+    mpv.set_string("deband-iterations", passes);
+    mpv.set_string("deband-threshold", threshold);
 }
 
 /// The player, as the old shell set it up (quality scaling, debanding,
@@ -211,6 +259,13 @@ pub fn create() -> Result<Rc<Mpv>, String> {
     ])?;
     let mpv = Rc::new(mpv);
     MPV.with(|m| *m.borrow_mut() = Some(mpv.clone()));
+    // Only what was changed here: the rest stays as the user's mpv.conf says.
+    if config.sharpness != "off" {
+        set_sharpness(&config.sharpness);
+    }
+    if config.debanding != "normal" {
+        set_debanding(&config.debanding);
+    }
     Ok(mpv)
 }
 

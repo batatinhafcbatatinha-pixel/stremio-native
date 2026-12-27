@@ -12,6 +12,12 @@ pub struct Settings {
     pub maximized: bool,
     /// Anime4K preset: "off", "a", "b", "c", "a-fast", "b-fast", "c-fast".
     pub anime4k: String,
+    /// Sharpness: "off", "light", "medium", "strong".
+    pub sharpness: String,
+    /// Smoothing of colour steps in skies and shadows: "off", "normal", "strong".
+    pub debanding: String,
+    /// The user's own .glsl files, in the data folder's "shaders".
+    pub own_shaders: bool,
     pub hardware_decoding: bool,
     pub discord: bool,
     /// Subgen on this PC or another: speech for subtitle timing, human subtitles.
@@ -71,6 +77,9 @@ impl Default for Settings {
             window: None,
             maximized: false,
             anime4k: "off".into(),
+            sharpness: "off".into(),
+            debanding: "normal".into(),
+            own_shaders: false,
             hardware_decoding: true,
             discord: true,
             subgen_url: "http://127.0.0.1:7861".into(),
