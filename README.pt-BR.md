@@ -4,7 +4,7 @@
 
 O app de PC do fork do Stremio, para Windows, Linux e macOS. É um programa nativo em Rust: sem navegador embutido, sem interface web e sem Node.js. A interface é [Slint](https://slint.dev), a lógica é o stremio-core, o mesmo dos outros apps, e o vídeo toca no mpv. Os torrents são baixados dentro do próprio app, então não precisa de servidor de streaming à parte.
 
-Tem os mesmos recursos do [fork web](https://github.com/batatinhafcbatatinha-pixel/stremio-web/blob/main/README.pt-BR.md). Vários deles usam o [stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen/blob/main/README.pt-BR.md) quando ele está rodando, e tudo continua funcionando sem ele.
+Tem os mesmos recursos do [fork web](https://github.com/batatinhafcbatatinha-pixel/stremio-web/blob/main/README.pt-BR.md). Só legendas por IA, legendas feitas por pessoas e assistir juntos precisam do [stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen/blob/main/README.pt-BR.md) no PC; o resto roda no próprio app.
 
 ## Instalar
 
@@ -18,7 +18,7 @@ Pode ficar instalado junto com o Stremio oficial.
 
 ## X-Ray
 
-Pausou, aparecem as pessoas na tela com foto, ator e personagem. Em animação aparecem as vozes, e a dublagem brasileira quando o áudio é dublado.
+Pausou, aparecem as pessoas na tela com foto, ator e personagem. O próprio app reconhece os rostos. Em animação aparecem as vozes, e a dublagem brasileira quando o áudio é dublado.
 
 ![X-Ray na pausa, no app de TV](docs/img/xray.jpg)
 
@@ -44,10 +44,11 @@ Os temas do Stremio, os do fork (Cinema, AMOLED, Shinobi, Código, Vila da Folha
 
 ## O resto
 
-- Pular recap, abertura e créditos, e ir para o próximo episódio a partir dos créditos. Dá para marcar à mão no player.
+- Pular recap, abertura e créditos, pelas bases públicas ou achados pelo som dos episódios, e ir para o próximo episódio a partir dos créditos. Dá para marcar à mão no player.
 - Legendas sempre no tempo, legendas feitas por pessoas, por arquivo (arrastar e soltar funciona) ou link, e legendas por IA.
 - Idioma de áudio e legenda lembrado por série ou filme.
 - Fontes ordenadas por Melhor combinação, e a próxima no mesmo idioma quando uma falha.
+- Desligar um addon sem remover, e ver quais não responderam.
 - Painel técnico, HDR direto ou convertido, velocidade de 0,25x a 3x, saltos de 1 a 30 segundos, repetição A-B, quadro a quadro e atalhos que você pode mudar.
 - Anime4K (modos A, B, C e as versões rápidas), decodificação por hardware e o seu próprio `mpv.conf`.
 - Miniplayer, picture-in-picture e tela cheia.
@@ -56,6 +57,13 @@ Os temas do Stremio, os do fork (Cinema, AMOLED, Shinobi, Código, Vila da Folha
 - `magnet:`, `stremio://`, arquivos `.torrent` e de vídeo abrem na janela que já está aberta.
 - Ícone na bandeja, Discord Rich Presence, player externo (VLC) e aviso de atualização.
 - Português ou inglês, conforme o sistema ou as Configurações.
+
+No código, ainda fora da v0.3.0:
+
+- Torrents cujos seeders de agora não dão conta do arquivo saem da lista, e o que não manda quase nada por 45 segundos dá lugar ao próximo.
+- A hora em que o filme termina, na página dele e no player.
+- Os outros filmes da mesma franquia na página do filme.
+- Nitidez, remoção de faixas de cor e shaders próprios (arquivos `.glsl` na pasta `shaders` dos dados do app).
 
 ## Arquivos
 
