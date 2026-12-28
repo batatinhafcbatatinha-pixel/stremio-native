@@ -21,6 +21,7 @@ mod mpv;
 mod party;
 mod player;
 mod screens;
+mod seasons;
 mod segments;
 mod settings;
 mod shortcuts;

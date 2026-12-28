@@ -27,6 +27,13 @@ export global Theme {
     in-out property <color> seat: #5b1a2a;
     in-out property <color> stage: #08060c;
     in-out property <bool> light: false;
+    // A seasonal theme's drawings (src/seasons.rs).
+    in-out property <bool> seasonal: false;
+    in-out property <image> lights;
+    in-out property <image> lights-right;
+    in-out property <image> texture;
+    in-out property <image> scene;
+    in-out property <image> logo;
 }
 
 // On/off switch in the app's colors (the standard one took the Windows
@@ -1662,7 +1669,7 @@ export component App inherits Window {
                 spacing: 4px;
                 Rectangle {
                     height: 64px;
-                    Image { source: @image-url("../images/icon.png"); width: 36px; height: 36px; accessible-role: none; }
+                    Image { source: Theme.seasonal ? Theme.logo : @image-url("../images/icon.png"); width: 36px; height: 36px; accessible-role: none; }
                 }
                 NavItem { icon: Icons.home; label: @tr("Início"); active: root.page == 0; clicked => { root.navigate(0); } }
                 NavItem { icon: Icons.discover; label: @tr("Explorar"); active: root.page == 1; clicked => { root.navigate(1); } }
@@ -1678,12 +1685,24 @@ export component App inherits Window {
             x: 96px;
             width: parent.width - 96px;
 
+            if Theme.seasonal: Image {
+                source: Theme.texture;
+                width: 100%;
+                height: 100%;
+                horizontal-tiling: repeat;
+                vertical-tiling: repeat;
+                accessible-role: none;
+            }
+
             // Header: back on the left, the search in the middle, the account on the right.
             Rectangle {
                 y: 0;
                 height: 64px;
                 z: 10;
                 background: Theme.bg;
+                // 480 × 116 drawings, in the empty corners beside the search.
+                if Theme.seasonal: Image { x: 0; source: Theme.lights; width: 265px; height: 64px; accessible-role: none; }
+                if Theme.seasonal: Image { x: parent.width - 265px; source: Theme.lights-right; width: 265px; height: 64px; accessible-role: none; }
                 if root.page == 6 || root.page == 3: IconButton {
                     x: 24px;
                     y: (parent.height - self.height) / 2;
@@ -2136,6 +2155,15 @@ export component App inherits Window {
                 }
             }
 
+            // The season's scene (680 × 420), where the settings leave room for it.
+            if Theme.seasonal && root.page == 5 && parent.width >= 1100px: Image {
+                source: Theme.scene;
+                width: min(544px, (parent.width - 740px) / 2 - 16px);
+                height: self.width * 420 / 680;
+                x: parent.width - self.width;
+                y: parent.height - self.height;
+                accessible-role: none;
+            }
             // Settings: titled groups of rows in one readable column.
             if root.page == 5: settings := ScrollView {
                 property <bool> edit-theme;
