@@ -151,15 +151,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // A window that fits the screen (the default size is taller than small laptop screens).
+    // A window that fits the screen (the default size is taller than small laptop
+    // screens), once it exists: 50 ms after the start it may not yet.
     {
         let weak = app.as_weak();
         let saved = config.window.is_some();
-        slint::Timer::single_shot(Duration::from_millis(50), move || {
+        let maximized = config.maximized;
+        let timer = Rc::new(slint::Timer::default());
+        let keep = timer.clone();
+        let mut tries = 0;
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
             use slint::winit_030::{winit, WinitWindowAccessor};
+            tries += 1;
             let Some(app) = weak.upgrade() else { return };
-            app.window().with_winit_window(|w: &winit::window::Window| {
-                let Some(monitor) = w.current_monitor() else { return };
+            let done = app.window().with_winit_window(|w: &winit::window::Window| {
+                if maximized || w.is_maximized() {
+                    return true;
+                }
+                let Some(monitor) = w.current_monitor() else { return false };
                 let (mp, ms) = (monitor.position(), monitor.size());
                 let outer = w.outer_size();
                 let position = w.outer_position().unwrap_or_default();
@@ -168,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && position.x + outer.width as i32 <= mp.x + ms.width as i32
                     && position.y + outer.height as i32 <= mp.y + ms.height as i32;
                 if saved && fits {
-                    return;
+                    return true;
                 }
                 let width = (ms.width as f64 * 0.9).min(outer.width.max(1280) as f64) as u32;
                 let height = (ms.height as f64 * 0.86).min(outer.height.max(760) as f64) as u32;
@@ -176,7 +185,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let x = mp.x + (ms.width as i32 - width as i32) / 2;
                 let y = mp.y + ((ms.height as i32 - height as i32) / 2 - 20).max(0);
                 w.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                true
             });
+            if done == Some(true) || tries > 200 {
+                keep.stop();
+            }
         });
     }
 
