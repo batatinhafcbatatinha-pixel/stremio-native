@@ -876,10 +876,11 @@ pub fn tick() {
 
     // A clip far shorter than the title (a debrid service's "not ready yet"
     // notice) is not the video: no next episode after it, and the source is
-    // marked so another one is chosen.
+    // marked so another one is chosen. Not for a file or link opened by itself:
+    // the title is then of whatever page was open before.
     if loaded && duration > 0.0 && !p(|p| std::mem::replace(&mut p.length_checked, true)) {
         let expected = screens::detail_runtime_ms().map(|ms| ms as f64 / 1000.0);
-        if duration < 300.0 && expected.is_some_and(|e| e >= 900.0 && duration < e * 0.3) {
+        if p(|p| p.from_core) && duration < 300.0 && expected.is_some_and(|e| e >= 900.0 && duration < e * 0.3) {
             if let Some((name, description)) = p(|p| p.source.clone()) {
                 screens::mark_not_ready(&name, &description);
             }

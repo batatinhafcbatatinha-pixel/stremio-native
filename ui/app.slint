@@ -1791,14 +1791,14 @@ export component App inherits Window {
                         alignment: center;
                         spacing: 12px;
                         if root.hero-logo.width > 0: Image { source: root.hero-logo; height: min(96px, home.width * 0.11); image-fit: contain; horizontal-alignment: left; }
-                        if root.hero-logo.width == 0: Text { max-height: 110px; overflow: elide; text: root.hero-item.name; color: Theme.text; font-size: 44px; font-weight: 800; wrap: word-wrap; }
+                        if root.hero-logo.width == 0: Text { max-height: 110px; max-lines: 2; overflow: elide; text: root.hero-item.name; color: Theme.text; font-size: 44px; font-weight: 800; wrap: word-wrap; }
                         HorizontalLayout {
                             spacing: 16px;
                             alignment: start;
                             if root.hero-rating != "": ImdbRating { rating: root.hero-rating; }
                             Text { text: root.hero-info; wrap: word-wrap; max-width: min(372px, home.width * 0.53 - 112px); color: Theme.dim; font-size: 15px; vertical-alignment: center; }
                         }
-                        Text { text: root.hero-description; color: Theme.text; font-size: 15px; letter-spacing: 0.2px; wrap: word-wrap; max-height: 78px; overflow: elide; }
+                        Text { text: root.hero-description; color: Theme.text; font-size: 15px; letter-spacing: 0.2px; wrap: word-wrap; max-height: 78px; max-lines: 4; overflow: elide; }
                         Rectangle { height: 4px; }
                         HorizontalLayout {
                             spacing: 8px;
@@ -2532,6 +2532,8 @@ export component App inherits Window {
                 // Info (left)
                 ScrollView {
                     x: 0;
+                    // Without it the info is centered, behind the panel below it.
+                    y: 0;
                     height: detail.info-height;
                     width: detail.info-width;
                     VerticalLayout {
@@ -2670,7 +2672,7 @@ export component App inherits Window {
                                             Text { text: e.title; color: Theme.text; overflow: elide; font-size: 16px; font-weight: 600; horizontal-stretch: 1; }
                                             if root.season-date == "": Text { text: e.released; color: Theme.dim; font-size: 14px; }
                                         }
-                                        if e.overview != "": Text { text: e.overview; color: Theme.dim; font-size: 15px; wrap: word-wrap; max-height: 54px; overflow: elide; }
+                                        if e.overview != "": Text { text: e.overview; color: Theme.dim; font-size: 15px; wrap: word-wrap; max-height: 54px; max-lines: 3; overflow: elide; }
                                     }
                                     // Watched: a click toggles it (synced to the account).
                                     VerticalLayout {
@@ -2745,7 +2747,7 @@ export component App inherits Window {
                                                 if flag.code != "": Text { text: flag.code; color: Theme.dim; font-size: 12px; font-weight: 700; }
                                             }
                                         }
-                                        Text { text: s.addon + (s.description == "" ? "" : "  ·  " + s.description); color: Theme.dim; font-size: 14px; wrap: word-wrap; max-height: 36px; overflow: elide; }
+                                        Text { text: s.addon + (s.description == "" ? "" : "  ·  " + s.description); color: Theme.dim; font-size: 14px; wrap: word-wrap; max-height: 36px; max-lines: 2; overflow: elide; }
                                         if s.best || s.badges != "": HorizontalLayout {
                                             spacing: 8px;
                                             if s.best: Text { text: @tr("Melhor combinação"); color: Theme.light ? Theme.accent : Theme.accent.mix(Theme.text, 0.50); font-weight: 600; }
