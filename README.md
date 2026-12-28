@@ -58,9 +58,7 @@ Stremio's themes, the fork's (Cinema, AMOLED, Shinobi, Código, Vila da Folha) o
 - `magnet:`, `stremio://`, `.torrent` files and video files open in the running window.
 - Tray icon, Discord Rich Presence, external player (VLC) and update check.
 - Portuguese or English, following the system or Settings.
-
-In the code, not in v0.3.0 yet:
-
+- Seasonal themes with lights and drawings (Christmas, New Year and others), which come on by themselves on the date.
 - Torrents whose seeders right now can't keep up with the file are left out of the list, and one that sends next to nothing for 45 seconds gives way to the next.
 - The time the film ends, on its page and in the player.
 - The other films of the same franchise on the film page.

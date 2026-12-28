@@ -58,9 +58,7 @@ Os temas do Stremio, os do fork (Cinema, AMOLED, Shinobi, Código, Vila da Folha
 - `magnet:`, `stremio://`, arquivos `.torrent` e de vídeo abrem na janela que já está aberta.
 - Ícone na bandeja, Discord Rich Presence, player externo (VLC) e aviso de atualização.
 - Português ou inglês, conforme o sistema ou as Configurações.
-
-No código, ainda fora da v0.3.0:
-
+- Temas de época, com luzes e desenhos (Natal, Ano-Novo e outros), que entram sozinhos na data.
 - Torrents cujos seeders de agora não dão conta do arquivo saem da lista, e o que não manda quase nada por 45 segundos dá lugar ao próximo.
 - A hora em que o filme termina, na página dele e no player.
 - Os outros filmes da mesma franquia na página do filme.
