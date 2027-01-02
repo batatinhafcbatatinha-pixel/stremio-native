@@ -303,5 +303,180 @@
    "seat": "#00521f",
    "stage": "#000000"
   }
+ },
+ {
+  "id": "christmas",
+  "name": "Christmas",
+  "scheme": "dark",
+  "season": {
+   "from": 1125,
+   "until": 1228
+  },
+  "variables": {
+   "background-color-primary": "rgb(5, 19, 20)",
+   "background-color-secondary": "rgb(13, 55, 48)",
+   "foreground-color-primary": "rgb(255, 249, 235)",
+   "foreground-color-secondary": "rgb(197, 216, 205)",
+   "surface-background-color": "rgba(209, 242, 222, 0.09)",
+   "overlay-background-color": "rgba(3, 17, 18, 0.72)",
+   "modal-background-color": "rgb(12, 38, 35)",
+   "modal-backdrop-color": "rgba(2, 12, 14, 0.68)",
+   "drop-shadow-color": "rgba(1, 10, 11, 0.6)",
+   "accent-background-color": "rgb(255, 211, 138)",
+   "accent-foreground-color": "rgb(35, 25, 12)",
+   "action-background-color": "rgb(205, 50, 73)",
+   "action-foreground-color": "rgb(255, 249, 235)",
+   "notice-color": "rgb(255, 227, 159)",
+   "filters-color": "rgb(21, 100, 84)",
+   "success-color": "rgb(103, 222, 163)",
+   "warning-color": "rgb(255, 177, 88)",
+   "danger-color": "rgb(255, 118, 122)"
+  }
+ },
+ {
+  "id": "newyear",
+  "name": "New Year",
+  "scheme": "dark",
+  "season": {
+   "from": 1229,
+   "until": 105
+  },
+  "variables": {
+   "background-color-primary": "rgb(6, 11, 27)",
+   "background-color-secondary": "rgb(20, 34, 70)",
+   "foreground-color-primary": "rgb(255, 251, 243)",
+   "foreground-color-secondary": "rgb(196, 209, 237)",
+   "surface-background-color": "rgba(192, 212, 255, 0.1)",
+   "overlay-background-color": "rgba(5, 10, 25, 0.72)",
+   "modal-background-color": "rgb(16, 25, 51)",
+   "modal-backdrop-color": "rgba(3, 6, 18, 0.7)",
+   "drop-shadow-color": "rgba(1, 4, 17, 0.64)",
+   "accent-background-color": "rgb(248, 213, 152)",
+   "accent-foreground-color": "rgb(13, 19, 40)",
+   "action-background-color": "rgb(85, 104, 205)",
+   "action-foreground-color": "rgb(255, 251, 243)",
+   "notice-color": "rgb(255, 231, 183)",
+   "filters-color": "rgb(49, 73, 137)",
+   "success-color": "rgb(113, 227, 205)",
+   "warning-color": "rgb(255, 173, 108)",
+   "danger-color": "rgb(255, 127, 149)"
+  }
+ },
+ {
+  "id": "valentine",
+  "name": "Valentine's Day",
+  "scheme": "dark",
+  "season": {
+   "from": 201,
+   "until": 215
+  },
+  "variables": {
+   "background-color-primary": "rgb(19, 12, 26)",
+   "background-color-secondary": "rgb(45, 23, 41)",
+   "foreground-color-primary": "rgb(255, 247, 245)",
+   "foreground-color-secondary": "rgb(224, 199, 212)",
+   "surface-background-color": "rgba(255, 215, 227, 0.09)",
+   "overlay-background-color": "rgba(17, 8, 22, 0.72)",
+   "modal-background-color": "rgb(36, 20, 35)",
+   "modal-backdrop-color": "rgba(10, 5, 15, 0.68)",
+   "drop-shadow-color": "rgba(9, 4, 14, 0.6)",
+   "accent-background-color": "rgb(255, 185, 182)",
+   "accent-foreground-color": "rgb(48, 12, 33)",
+   "action-background-color": "rgb(201, 50, 92)",
+   "action-foreground-color": "rgb(255, 247, 245)",
+   "notice-color": "rgb(255, 219, 167)",
+   "filters-color": "rgb(133, 52, 86)",
+   "success-color": "rgb(117, 219, 187)",
+   "warning-color": "rgb(255, 182, 104)",
+   "danger-color": "rgb(255, 119, 131)"
+  }
+ },
+ {
+  "id": "easter",
+  "name": "Easter",
+  "scheme": "dark",
+  "season": {
+   "event": "easter",
+   "from": -7,
+   "until": 1
+  },
+  "variables": {
+   "background-color-primary": "rgb(16, 13, 32)",
+   "background-color-secondary": "rgb(35, 25, 55)",
+   "foreground-color-primary": "rgb(255, 249, 246)",
+   "foreground-color-secondary": "rgb(210, 202, 226)",
+   "surface-background-color": "rgba(233, 220, 255, 0.09)",
+   "overlay-background-color": "rgba(14, 11, 29, 0.72)",
+   "modal-background-color": "rgb(30, 22, 48)",
+   "modal-backdrop-color": "rgba(10, 7, 23, 0.68)",
+   "drop-shadow-color": "rgba(7, 5, 16, 0.6)",
+   "accent-background-color": "rgb(155, 232, 204)",
+   "accent-foreground-color": "rgb(17, 36, 43)",
+   "action-background-color": "rgb(137, 81, 192)",
+   "action-foreground-color": "rgb(255, 249, 246)",
+   "notice-color": "rgb(255, 222, 164)",
+   "filters-color": "rgb(85, 60, 124)",
+   "success-color": "rgb(113, 220, 159)",
+   "warning-color": "rgb(255, 185, 109)",
+   "danger-color": "rgb(255, 133, 152)"
+  }
+ },
+ {
+  "id": "solstice",
+  "name": "Solstice",
+  "scheme": "dark",
+  "season": {
+   "from": 614,
+   "until": 628
+  },
+  "variables": {
+   "background-color-primary": "rgb(11, 17, 38)",
+   "background-color-secondary": "rgb(27, 32, 63)",
+   "foreground-color-primary": "rgb(255, 250, 239)",
+   "foreground-color-secondary": "rgb(201, 207, 232)",
+   "surface-background-color": "rgba(192, 212, 255, 0.1)",
+   "overlay-background-color": "rgba(8, 12, 31, 0.72)",
+   "modal-background-color": "rgb(22, 28, 55)",
+   "modal-backdrop-color": "rgba(5, 9, 23, 0.68)",
+   "drop-shadow-color": "rgba(3, 5, 16, 0.6)",
+   "accent-background-color": "rgb(255, 207, 120)",
+   "accent-foreground-color": "rgb(36, 24, 34)",
+   "action-background-color": "rgb(194, 72, 53)",
+   "action-foreground-color": "rgb(255, 250, 239)",
+   "notice-color": "rgb(255, 223, 170)",
+   "filters-color": "rgb(63, 77, 134)",
+   "success-color": "rgb(107, 221, 193)",
+   "warning-color": "rgb(255, 170, 97)",
+   "danger-color": "rgb(255, 123, 130)"
+  }
+ },
+ {
+  "id": "halloween",
+  "name": "Halloween",
+  "scheme": "dark",
+  "season": {
+   "from": 1015,
+   "until": 1102
+  },
+  "variables": {
+   "background-color-primary": "rgb(16, 12, 30)",
+   "background-color-secondary": "rgb(37, 25, 55)",
+   "foreground-color-primary": "rgb(255, 248, 239)",
+   "foreground-color-secondary": "rgb(209, 195, 228)",
+   "surface-background-color": "rgba(224, 206, 255, 0.09)",
+   "overlay-background-color": "rgba(13, 9, 24, 0.74)",
+   "modal-background-color": "rgb(31, 22, 47)",
+   "modal-backdrop-color": "rgba(8, 5, 16, 0.7)",
+   "drop-shadow-color": "rgba(6, 3, 13, 0.62)",
+   "accent-background-color": "rgb(255, 186, 104)",
+   "accent-foreground-color": "rgb(38, 19, 28)",
+   "action-background-color": "rgb(139, 81, 202)",
+   "action-foreground-color": "rgb(255, 248, 239)",
+   "notice-color": "rgb(255, 218, 150)",
+   "filters-color": "rgb(90, 56, 125)",
+   "success-color": "rgb(133, 221, 175)",
+   "warning-color": "rgb(255, 162, 85)",
+   "danger-color": "rgb(255, 121, 135)"
+  }
  }
 ]

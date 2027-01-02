@@ -36,6 +36,9 @@ pub const ANIME4K: [(&str, &str); 7] = [
     ("c-fast", "Modo C (rápido)"),
 ];
 
+pub const SHARPNESS: [(&str, &str); 4] = [("off", "Desligada"), ("light", "Leve"), ("medium", "Média"), ("strong", "Forte")];
+pub const DEBANDING: [(&str, &str); 3] = [("off", "Desligada"), ("normal", "Normal"), ("strong", "Forte")];
+
 #[derive(Default)]
 struct Detail {
     kind: String,
@@ -44,6 +47,8 @@ struct Detail {
     season: Option<i64>,
     videos: Vec<Value>,
     runtime_ms: Option<u64>,
+    /// Milliseconds left of the chosen video, from where it stopped.
+    remaining: Option<u64>,
     images: [String; 3],
     genres: Vec<String>,
     cast: Vec<String>,
@@ -57,6 +62,11 @@ struct RawSource {
     name: String,
     description: String,
     info: StreamInfo,
+    hash: Option<String>,
+    /// The addon's number, when the info's was counted now.
+    listed: Option<u32>,
+    /// Too few seeders right now: not listed.
+    hidden: bool,
 }
 
 #[derive(Default)]
@@ -80,6 +90,11 @@ struct Screens {
     /// Sources as shown (group, index), kept while addons still answer.
     shown: Vec<(usize, usize)>,
     sources_loading: bool,
+    /// Seeders each torrent has now, and the torrents already asked about.
+    seeders: HashMap<String, u32>,
+    seeders_asked: std::collections::HashSet<String>,
+    /// The language each title was made in; None while unknown.
+    originals: HashMap<String, Option<String>>,
     /// Sources that sent a debrid service's "not ready yet" clip this session.
     not_ready: std::collections::HashSet<String>,
     board_seen: bool,
@@ -215,8 +230,18 @@ pub fn init(app: &App) {
     app.set_default_sort(sort as i32);
     app.set_anime4k_modes(model(ANIME4K.iter().map(|(_, name)| SharedString::from(crate::i18n::tr(name))).collect()));
     app.set_anime4k_index(ANIME4K.iter().position(|(k, _)| *k == config.anime4k).unwrap_or(0) as i32);
+    let names = |list: &[(&str, &str)]| model(list.iter().map(|(_, name)| SharedString::from(crate::i18n::tr(name))).collect());
+    let at = |list: &[(&str, &str)], key: &str| list.iter().position(|(k, _)| *k == key).unwrap_or(0) as i32;
+    app.set_sharpness_levels(names(&SHARPNESS));
+    app.set_sharpness_index(at(&SHARPNESS, &config.sharpness));
+    app.set_debanding_levels(names(&DEBANDING));
+    app.set_debanding_index(at(&DEBANDING, &config.debanding));
+    app.set_own_shaders(config.own_shaders);
     app.set_hardware_decoding(config.hardware_decoding);
     app.set_discord(config.discord);
+    app.set_scenes(config.scenes);
+    app.set_sync_subtitles(config.sync_subtitles);
+    app.set_find_intros(config.find_intros);
     app.set_check_updates(config.check_updates);
     app.set_subgen_url(config.subgen_url.into());
     app.set_version(env!("CARGO_PKG_VERSION").into());
@@ -869,6 +894,11 @@ fn catalog_addon(catalog: &Value) -> String {
     if host.is_empty() { "addon".to_owned() } else { host.split('.').next().unwrap_or(host).to_owned() }
 }
 
+// Even a catalog with thousands of pages has no matches in an empty library.
+fn empty_library_filter(state: usize, library_empty: bool) -> bool {
+    library_empty && FILTERS[3].1.get(state).is_some_and(|option| option.0 == "inLibrary")
+}
+
 pub fn refresh_discover() {
     let Some(app) = app() else { return };
     let view = backend::discover_view();
@@ -897,10 +927,17 @@ pub fn refresh_discover() {
         .collect();
     app.set_discover_genres(model(genres));
     let filters = s(|s| s.filters);
+    if empty_library_filter(filters[3], view["libraryEmpty"].as_bool().unwrap_or(false)) {
+        app.set_discover_items(model(vec![]));
+        app.set_discover_loading(false);
+        return;
+    }
     let items: Vec<Item> = view["items"].as_array().into_iter().flatten().filter(|i| passes(i, &filters)).map(|i| item(i, "")).collect();
     // A filter that leaves few items asks for more pages.
     let filtered_out = view["items"].as_array().map_or(0, |a| a.len()) - items.len();
-    if filtered_out > 0 && items.len() < 30 && view["hasMore"].as_bool().unwrap_or(false) && !view["loading"].as_bool().unwrap_or(false) {
+    let loading = view["loading"].as_bool().unwrap_or(false);
+    let fetch_more = filtered_out > 0 && items.len() < 30 && view["hasMore"].as_bool().unwrap_or(false) && !loading;
+    if fetch_more {
         backend::discover_next_page();
     }
     let current = app.get_discover_items();
@@ -915,15 +952,24 @@ pub fn refresh_discover() {
     } else {
         app.set_discover_items(model(items));
     }
-    app.set_discover_loading(view["loading"].as_bool().unwrap_or(false));
+    app.set_discover_loading(loading || fetch_more);
 }
 
 pub fn set_filter(kind: &str, index: i32) {
-    let Some(slot) = FILTERS.iter().position(|(k, _)| *k == kind) else { return };
-    s(|s| s.filters[slot] = index.max(0) as usize);
-    let saved: std::collections::BTreeMap<String, String> = FILTERS.iter().enumerate().map(|(i, (k, options))| ((*k).to_owned(), options[s(|s| s.filters[i]).min(options.len() - 1)].0.to_owned())).collect();
+    let mut chosen = s(|s| s.filters);
+    if kind == "clear" {
+        chosen.fill(0);
+    } else {
+        let Some(slot) = FILTERS.iter().position(|(k, _)| *k == kind) else { return };
+        chosen[slot] = (index.max(0) as usize).min(FILTERS[slot].1.len() - 1);
+    }
+    s(|s| s.filters = chosen);
+    let saved: std::collections::BTreeMap<String, String> = FILTERS.iter().zip(chosen)
+        .map(|((kind, options), index)| ((*kind).to_owned(), options[index].0.to_owned()))
+        .collect();
     crate::store::save("discover-filters", &saved);
     if let Some(app) = app() {
+        show_filters(&app, chosen);
         app.set_discover_items(model(vec![]));
     }
     refresh_discover();
@@ -941,6 +987,10 @@ fn load_filters(app: &App) {
     app.set_filter_runtimes(names(1));
     app.set_filter_ratings(names(2));
     app.set_filter_states(names(3));
+    show_filters(app, chosen);
+}
+
+fn show_filters(app: &App, chosen: [usize; 4]) {
     app.set_filter_year(chosen[0] as i32);
     app.set_filter_runtime(chosen[1] as i32);
     app.set_filter_rating(chosen[2] as i32);
@@ -998,12 +1048,14 @@ pub fn open_details(kind: &str, id: &str, video: Option<&str>) {
         s.detail = Detail { kind: kind.into(), id: id.into(), ..Default::default() };
         s.addon_filter = 0;
         s.shown.clear();
+        s.seeders_asked.clear();
     });
     app.set_detail_title("".into());
     app.set_detail_background(Image::default());
     app.set_detail_logo(Image::default());
     app.set_detail_poster(Image::default());
     app.set_detail_info("".into());
+    app.set_detail_ends("".into());
     app.set_detail_genres("".into());
     app.set_detail_description("".into());
     app.set_detail_credits(model(vec![]));
@@ -1214,13 +1266,9 @@ fn refresh_details() {
             let name = text(st, "name");
             let description = text(st, "description");
             let torrent = text(st, "kind") == "torrent";
-            sources.push(RawSource { external: text(st, "kind") == "external", group: g, index: i, addon: addon.clone(), info: StreamInfo::parse(&name, &description, torrent), name, description });
+            sources.push(RawSource { hash: st["infoHash"].as_str().map(str::to_owned), listed: None, hidden: false, external: text(st, "kind") == "external", group: g, index: i, addon: addon.clone(), info: StreamInfo::parse(&name, &description, torrent), name, description });
         }
     }
-    let mut addons: Vec<String> = sources.iter().map(|r| r.addon.clone()).collect();
-    addons.dedup();
-    let mut seen = std::collections::HashSet::new();
-    addons.retain(|a| seen.insert(a.clone()));
     let status = if loading > 0 {
         crate::i18n::tr("Procurando fontes…")
     } else if sources.is_empty() && view["selectedVideoId"].is_string() {
@@ -1232,12 +1280,89 @@ fn refresh_details() {
     s(|s| {
         s.sources = sources;
         s.sources_loading = loading > 0;
-        s.addon_names = addons;
-        if s.addon_filter > s.addon_names.len() {
-            s.addon_filter = 0;
-        }
+        s.detail.remaining = view["remaining"].as_u64();
+        hide_starved(s);
     });
+    show_ends();
     show_sources();
+    count_seeders();
+    ask_original();
+}
+
+/// A source that names no language is heard in the one the title was made in:
+/// asked once per title, and the rows then get their flags.
+fn ask_original() {
+    let Some(id) = s(|s| {
+        let id = s.rows_for.clone();
+        (!s.sources.is_empty() && !id.is_empty() && !s.originals.contains_key(&id)).then(|| {
+            s.originals.insert(id.clone(), None);
+            id
+        })
+    }) else { return };
+    crate::runtime().spawn(async move {
+        let language = stremio_mobile::app::languages_heard::original(&id).await;
+        let _ = slint::invoke_from_event_loop(move || {
+            if language.is_none() {
+                return;
+            }
+            s(|s| s.originals.insert(id, language));
+            show_sources();
+        });
+    });
+}
+
+/// Marks the torrents that the seeders there are now cannot feed: they would
+/// only end in an error. With no healthy torrent left, the weak ones stay.
+fn hide_starved(s: &mut Screens) {
+    let runtime = s.detail.runtime_ms;
+    for r in &mut s.sources {
+        let now = r.hash.as_ref().and_then(|hash| s.seeders.get(hash)).copied();
+        if let Some(now) = now {
+            r.listed = r.listed.or(r.info.seeders).or(Some(0));
+            r.info.seeders = Some(now);
+        }
+        r.hidden = now.is_some_and(|now| r.info.starved(now, r.listed, runtime));
+    }
+    if s.sources.iter().all(|r| r.hidden || r.external) {
+        s.sources.iter_mut().for_each(|r| r.hidden = false);
+    }
+    let chosen = s.addon_filter.checked_sub(1).and_then(|i| s.addon_names.get(i)).cloned();
+    let mut seen = std::collections::HashSet::new();
+    s.addon_names = s.sources.iter().filter(|r| !r.hidden && seen.insert(r.addon.as_str())).map(|r| r.addon.clone()).collect();
+    // The addon picked stays picked while others come and go.
+    s.addon_filter = chosen.and_then(|name| s.addon_names.iter().position(|a| *a == name)).map_or(0, |i| i + 1);
+}
+
+/// Asks the trackers how many seeders the torrents listed have now (an
+/// addon's number can be weeks old), and lists the sources again.
+fn count_seeders() {
+    let hashes: Vec<String> = s(|s| {
+        let Screens { sources, seeders_asked, .. } = s;
+        sources.iter().filter_map(|r| r.hash.clone()).filter(|hash| seeders_asked.insert(hash.clone())).collect()
+    });
+    if hashes.is_empty() {
+        return;
+    }
+    crate::runtime().spawn(async move {
+        let counted = stremio_mobile::app::seeders::now(&hashes).await;
+        let _ = slint::invoke_from_event_loop(move || {
+            if counted.is_empty() {
+                return;
+            }
+            s(|s| {
+                s.seeders.extend(counted);
+                hide_starved(s);
+            });
+            show_sources();
+        });
+    });
+}
+
+/// "Termina às 22:47", for the chosen video if it starts now.
+pub fn show_ends() {
+    let Some(app) = app() else { return };
+    let ends = s(|s| s.detail.remaining).map(|ms| crate::ends_at(ms as f64 / 1000.0)).unwrap_or_default();
+    app.set_detail_ends(ends.into());
 }
 
 fn badges(info: &StreamInfo) -> String {
@@ -1262,9 +1387,6 @@ fn badges(info: &StreamInfo) -> String {
     if let Some(n) = info.seeders {
         parts.push(format!("{n} seeders"));
     }
-    if info.portuguese_audio {
-        parts.push("Áudio PT".into());
-    }
     if info.pack {
         parts.push("Pacote".into());
     }
@@ -1279,7 +1401,8 @@ pub fn show_sources() {
     app.set_source_addons(model(chips));
     app.set_source_sorts(model(SORTS.iter().enumerate().map(|(i, (_, _, name))| Choice { label: (*name).into(), selected: i == sort }).collect()));
     let list = s(|s| {
-        let chosen: Vec<&RawSource> = s.sources.iter().filter(|r| filter == 0 || addons.get(filter - 1) == Some(&r.addon)).collect();
+        let original = s.originals.get(&s.rows_for).cloned().flatten();
+        let chosen: Vec<&RawSource> = s.sources.iter().filter(|r| !r.hidden && (filter == 0 || addons.get(filter - 1) == Some(&r.addon))).collect();
         let infos: Vec<StreamInfo> = chosen.iter().map(|r| r.info.clone()).collect();
         let speed = settings::speed_mbps();
         // A torrent plays from a cache on the disk: one larger than the free
@@ -1340,6 +1463,7 @@ pub fn show_sources() {
                     } else {
                         badges(&r.info).into()
                     },
+                    flags: model(if r.external { Vec::new() } else { crate::flags::of(&format!("{}\n{}", r.name, r.description), original.as_deref()) }),
                     best: !r.external && Some(i) == best && infos.len() > 1,
                     torrent: r.info.torrent,
                     debrid: r.info.debrid == Some(Debrid::Cached),
@@ -1507,6 +1631,8 @@ pub fn refresh_addons() {
             logo: image(&text(a, "logo"), 96),
             logo_url: text(a, "logo").into(),
             removable: !a["protected"].as_bool().unwrap_or(false),
+            disabled: a["disabled"] == true,
+            failing: a["failing"] == true && a["disabled"] != true,
         })
         .collect();
     app.set_addons(model(list));
@@ -1535,6 +1661,8 @@ pub fn refresh_addons() {
                 logo: image(&text(a, "logo"), 96),
                 logo_url: text(a, "logo").into(),
                 removable: false,
+                disabled: false,
+                failing: false,
             })
             .collect();
         let message = if !community.is_empty() { "" }

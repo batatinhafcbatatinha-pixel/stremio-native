@@ -6,7 +6,7 @@ use crate::i18n::{tr, trf};
 use crate::screens::{self, app, toast};
 use crate::segments::{self, Segment};
 use crate::subtitles::{self, Candidate, Synced};
-use crate::{backend, frames, integrations, languages, mpv::Mpv, settings, torrent, xray, App, Track};
+use crate::{backend, faces, frames, integrations, intro, languages, mpv::Mpv, settings, torrent, xray, App, Track};
 use serde_json::Value;
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
@@ -28,6 +28,7 @@ pub enum Direct {
 #[derive(Default)]
 struct Subs {
     candidates: Arc<Mutex<Vec<Candidate>>>,
+    request: Option<tokio::sync::watch::Sender<Option<String>>>,
     synced: Vec<Synced>,
     unsynced: Vec<Candidate>,
     /// The candidates are offered as they are, for the languages with none in sync:
@@ -61,6 +62,12 @@ struct Play {
     load_started: Option<Instant>,
     last_report: Option<Instant>,
     reported_paused: Option<bool>,
+    /// Since when it plays without a pause, until its first save.
+    playing_since: Option<Instant>,
+    saved_early: bool,
+    /// The torrent's first look, the last one and the bytes it sent (see `sends_nothing`).
+    sending: Option<(Instant, Instant, f64)>,
+    told_dead: bool,
     ended: bool,
     speed: Option<settings::SpeedSession>,
     buffering: bool,
@@ -75,6 +82,11 @@ struct Play {
     segments: Vec<Segment>,
     core_segments: Vec<Segment>,
     remote_segments: Vec<Segment>,
+    /// The intro this app heard, when nobody else knows it.
+    heard_segments: Vec<Segment>,
+    /// What the services answered is in (`remote_segments`).
+    segments_asked: bool,
+    intro_started: bool,
     mark_starts: HashMap<String, f64>,
     segments_started: bool,
     /// The details page source playing, and the ones that failed before it.
@@ -87,6 +99,8 @@ struct Play {
     tech_checked: Option<Instant>,
     strip_until: Option<Instant>,
     strip_center: f64,
+    /// The arrows paused the video to choose a scene: whether it was playing.
+    choosing: Option<bool>,
     preview_at: Option<f64>,
     frames_started: bool,
     xray: XrayState,
@@ -111,6 +125,7 @@ struct XrayState {
     asked: Option<u64>,
     scene: Vec<usize>,
     paused_since: Option<Instant>,
+    playing_since: Option<Instant>,
     animation: bool,
 }
 
@@ -161,8 +176,56 @@ fn anime4k_shaders(mode: &str) -> String {
         _ => &[],
     };
     let dir = shaders_dir();
+    let own = if settings::get().own_shaders { glsl_files(&own_shaders_dir()) } else { Vec::new() };
     let separator = if cfg!(windows) { ";" } else { ":" };
-    list.iter().map(|f| dir.join(f).to_string_lossy().into_owned()).collect::<Vec<_>>().join(separator)
+    list.iter().map(|f| dir.join(f)).chain(own).map(|f| f.to_string_lossy().into_owned()).collect::<Vec<_>>().join(separator)
+}
+
+/// Where the user puts shaders of their own; they run after Anime4K's.
+fn own_shaders_dir() -> PathBuf {
+    settings::data_dir().join("shaders")
+}
+
+/// The folder's shaders, by name: a number in front puts them in order.
+fn glsl_files(dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|path| path.extension().is_some_and(|e| e.eq_ignore_ascii_case("glsl")) && path.is_file())
+        .collect();
+    files.sort();
+    files
+}
+
+/// Turns the user's own shaders on or off; read from the folder each time.
+pub fn set_own_shaders(on: bool) {
+    if on {
+        let _ = std::fs::create_dir_all(own_shaders_dir());
+    }
+    set_anime4k(&settings::get().anime4k);
+}
+
+/// mpv's unsharp mask: over 1 it draws halos around everything.
+pub fn set_sharpness(level: &str) {
+    if let Some(mpv) = mpv() {
+        mpv.set_string("sharpen", match level {
+            "light" => "0.25",
+            "medium" => "0.5",
+            "strong" => "1",
+            _ => "0",
+        });
+    }
+}
+
+pub fn set_debanding(level: &str) {
+    let Some(mpv) = mpv() else { return };
+    mpv.set_string("deband", if level == "off" { "no" } else { "yes" });
+    // mpv's own numbers are 1 pass and a threshold of 48; a second pass
+    // reaches the wide steps of heavily compressed files.
+    let (passes, threshold) = if level == "strong" { ("2", "64") } else { ("1", "48") };
+    mpv.set_string("deband-iterations", passes);
+    mpv.set_string("deband-threshold", threshold);
 }
 
 /// The player, as the old shell set it up (quality scaling, debanding,
@@ -183,8 +246,8 @@ pub fn create() -> Result<Rc<Mpv>, String> {
         ("keep-open", "yes"),
         ("idle", "yes"),
         ("cache", "yes"),
-        ("demuxer-max-bytes", "150MiB"),
-        ("demuxer-max-back-bytes", "50MiB"),
+        ("demuxer-max-bytes", "96MiB"),
+        ("demuxer-max-back-bytes", "32MiB"),
         ("scale", "spline36"),
         ("cscale", "spline36"),
         ("dscale", "mitchell"),
@@ -202,6 +265,13 @@ pub fn create() -> Result<Rc<Mpv>, String> {
     ])?;
     let mpv = Rc::new(mpv);
     MPV.with(|m| *m.borrow_mut() = Some(mpv.clone()));
+    // Only what was changed here: the rest stays as the user's mpv.conf says.
+    if config.sharpness != "off" {
+        set_sharpness(&config.sharpness);
+    }
+    if config.debanding != "normal" {
+        set_debanding(&config.debanding);
+    }
     Ok(mpv)
 }
 
@@ -301,6 +371,26 @@ fn fail(message: &str) {
         }
     }
     show_error(message);
+}
+
+/// Whether `fail` would go on to another source.
+fn has_next_source() -> bool {
+    let (source, mut tried, from_core) = p(|p| (p.source_at, p.tried.clone(), p.from_core));
+    let (Some(source), true, true) = (source, from_core, settings::get().auto_fallback) else { return false };
+    tried.push(source);
+    tried.len() <= 5 && screens::next_source(source, &tried).is_some()
+}
+
+/// A torrent whose peers send next to nothing: a film that starts takes 10-25 s,
+/// and less than 3 MB in 45 s is not one that will. Asked at every tick.
+fn sends_nothing(bytes_per_second: f64) -> bool {
+    let now = Instant::now();
+    p(|p| {
+        let (since, last, received) = p.sending.unwrap_or((now, now, 0.0));
+        let received = received + bytes_per_second * (now - last).as_secs_f64();
+        p.sending = Some((since, now, received));
+        received < 3e6 && now - since >= Duration::from_secs(45)
+    })
 }
 
 /// Plays a live channel (Live TV page; CH+/CH− keep the channel row).
@@ -432,7 +522,11 @@ fn open(title: &str, detail: &str, from_core: bool, video: Option<String>, filen
         };
     });
     let meta = if from_core { current_meta() } else { Meta::default() };
-    p(|p| p.meta = meta);
+    p(|p| {
+        p.meta = meta;
+        p.choosing = None;
+        p.strip_until = None;
+    });
     frames::stop();
     if let Some(app) = app() {
         app.set_media_title(title.into());
@@ -502,6 +596,9 @@ fn load_when_ready(gen: u64, url: String, torrent: Option<usize>, resume: Option
     mpv.set_string("ab-loop-a", "no");
     mpv.set_string("ab-loop-b", "no");
     mpv.set_flag("pause", false);
+    let cache = settings::get().cache_mib.clamp(32, 512);
+    mpv.set_string("demuxer-max-bytes", &format!("{}MiB", cache - cache / 4));
+    mpv.set_string("demuxer-max-back-bytes", &format!("{}MiB", cache / 4));
     mpv.command(&["loadfile", &url, "replace"]);
     p(|p| {
         p.url = url;
@@ -612,6 +709,12 @@ pub fn tick() {
     let loaded = duration > 0.0;
     app.set_position(position as f32);
     app.set_duration(duration as f32);
+    let ends = if loaded && !p(|p| p.live) && !app.get_channel_mode() {
+        crate::ends_at((duration - position) / mpv.get_f64("speed").filter(|s| *s > 0.0).unwrap_or(1.0))
+    } else {
+        String::new()
+    };
+    app.set_ends_at(ends.into());
     app.set_paused(paused);
     app.set_buffered(mpv.get_f64("demuxer-cache-time").unwrap_or(0.0) as f32);
     app.set_volume(mpv.get_f64("volume").unwrap_or(100.0) as f32);
@@ -650,6 +753,19 @@ pub fn tick() {
                 set_loading_detail(&trf("{} pares · {} MB/s", &[&peers.to_string(), &format!("{:.1}", bytes_per_second / 1e6)]));
             }
         }
+        if !loaded && !was_loaded && sends_nothing(torrent::stats(id).map_or(0.0, |(speed, _)| speed)) {
+            let message = tr("Quem compartilha esta fonte não está enviando quase nada. Escolha outra, com mais seeders.");
+            if has_next_source() {
+                p(|p| p.torrent = None);
+                crate::runtime().spawn(torrent::stop(id));
+                mpv.command(&["stop"]);
+                fail(&message);
+                return;
+            }
+            if !p(|p| std::mem::replace(&mut p.told_dead, true)) {
+                toast(&message);
+            }
+        }
     } else if !loaded || for_cache {
         // A link: what has arrived so far.
         let speed = mpv.get_f64("cache-speed").unwrap_or(0.0);
@@ -683,6 +799,15 @@ pub fn tick() {
         if !paused {
             report_progress(false);
         }
+        // The core writes it down every 3 minutes, and when told that the film
+        // plays: closed before that, it was not in "continue watching".
+        if paused || for_cache {
+            p(|p| p.playing_since = None);
+        } else if p(|p| !p.saved_early && p.playing_since.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10)) {
+            p(|p| p.saved_early = true);
+            report_progress(true);
+            backend::paused_changed(false);
+        }
     }
     if loaded && mpv.get_flag("eof-reached").unwrap_or(false) && !p(|p| std::mem::replace(&mut p.ended, true)) {
         if from_core {
@@ -701,7 +826,7 @@ pub fn tick() {
     // Recap, intro and credits
     let (list, has_next) = p(|p| {
         let local = p.video_id.as_deref().map(segments::local_marks).unwrap_or_default();
-        p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments]);
+        p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments, &p.heard_segments]);
         (p.segments.clone(), p.has_next)
     });
     match segments::offer_at(&list, position * 1000.0, has_next) {
@@ -725,9 +850,16 @@ pub fn tick() {
     }
     if loaded && !p(|p| std::mem::replace(&mut p.segments_started, true)) {
         start_segments(duration * 1000.0);
+        let media = p(|p| crate::companion::media_url(&p.url).filter(|_| !p.live));
+        app.set_ai_available(media.is_some());
     }
-    if loaded && !p(|p| std::mem::replace(&mut p.frames_started, true)) {
+    if loaded && settings::get().scenes && !p(|p| std::mem::replace(&mut p.frames_started, true)) {
         start_frames(duration);
+    }
+    if loaded {
+        let cached = mpv.get_f64("demuxer-cache-duration").unwrap_or(0.0);
+        intro::playing_at(position, !for_cache && !seeking && cached >= 10.0);
+        start_intro(position, duration);
     }
     if p(|p| p.strip_until.is_some_and(|t| Instant::now() > t)) {
         p(|p| p.strip_until = None);
@@ -739,15 +871,16 @@ pub fn tick() {
     }
     crate::party::tick();
     if loaded {
-        xray_tick(paused, position);
+        xray_tick(paused, position, for_cache || seeking);
     }
 
     // A clip far shorter than the title (a debrid service's "not ready yet"
     // notice) is not the video: no next episode after it, and the source is
-    // marked so another one is chosen.
+    // marked so another one is chosen. Not for a file or link opened by itself:
+    // the title is then of whatever page was open before.
     if loaded && duration > 0.0 && !p(|p| std::mem::replace(&mut p.length_checked, true)) {
         let expected = screens::detail_runtime_ms().map(|ms| ms as f64 / 1000.0);
-        if duration < 300.0 && expected.is_some_and(|e| e >= 900.0 && duration < e * 0.3) {
+        if p(|p| p.from_core) && duration < 300.0 && expected.is_some_and(|e| e >= 900.0 && duration < e * 0.3) {
             if let Some((name, description)) = p(|p| p.source.clone()) {
                 screens::mark_not_ready(&name, &description);
             }
@@ -783,25 +916,99 @@ pub fn activity() {
 // ---- Controls ----
 
 pub fn toggle_pause() {
+    if choose_scene(true) {
+        return;
+    }
     if let Some(mpv) = mpv() {
         let paused = mpv.get_flag("pause").unwrap_or(false);
         mpv.set_flag("pause", !paused);
     }
 }
 
+/// A click on the seek bar: on the picture shown above the pointer.
+pub fn seek_bar(to: f32) {
+    seek(on_picture(to as f64) as f32);
+}
+
+/// `target`, or the moment of the scene shown for it.
+fn on_picture(target: f64) -> f64 {
+    let origin = mpv().and_then(|m| m.get_f64("time-pos")).unwrap_or(0.0);
+    frames::landing(target, frames::time_of(target), origin)
+}
+
 pub fn seek(to: f32) {
+    end_choice();
     if let Some(mpv) = mpv() {
         mpv.command(&["seek", &to.to_string(), "absolute"]);
     }
 }
 
 pub fn skip(by: f32) {
+    if p(|p| p.choosing.is_some()) {
+        return browse(by);
+    }
     if let Some(mpv) = mpv() {
         let target = (mpv.get_f64("time-pos").unwrap_or(0.0) + by as f64).max(0.0);
         mpv.command(&["seek", &by.to_string(), "relative"]);
         show_strip(target);
     }
     activity();
+}
+
+/// The arrows: the video waits while the strip follows them, until Enter or
+/// space (play from there), a click on a scene, or Esc (back to where it was).
+fn browse(by: f32) {
+    let Some(mpv) = mpv() else { return };
+    if !p(|p| p.frames_started) {
+        return skip(by);
+    }
+    if p(|p| p.choosing.is_none()) {
+        let playing = !mpv.get_flag("pause").unwrap_or(false);
+        mpv.set_flag("pause", true);
+        let from = mpv.get_f64("time-pos").unwrap_or(0.0);
+        p(|p| {
+            p.choosing = Some(playing);
+            p.strip_center = from;
+        });
+    }
+    let end = mpv.get_f64("duration").filter(|d| *d > 1.0).map(|d| d - 1.0).unwrap_or(f64::MAX);
+    let target = (p(|p| p.strip_center) + by as f64).clamp(0.0, end);
+    show_strip(target);
+    activity();
+}
+
+/// Closes the strip the arrows opened; plays again if it was playing.
+/// False when there was none.
+fn end_choice() -> bool {
+    let Some(playing) = p(|p| p.choosing.take()) else { return false };
+    p(|p| p.strip_until = None);
+    if let Some(app) = app() {
+        app.set_strip_visible(false);
+    }
+    if let Some(mpv) = mpv().filter(|_| playing) {
+        mpv.set_flag("pause", false);
+    }
+    true
+}
+
+/// Enter or space (`go`) plays the scene in the middle, Esc gives up.
+fn choose_scene(go: bool) -> bool {
+    if p(|p| p.choosing.is_none()) {
+        return false;
+    }
+    if go {
+        p(|p| p.choosing = Some(true));
+        seek(on_picture(p(|p| p.strip_center)) as f32);
+    } else {
+        end_choice();
+    }
+    true
+}
+
+/// A click on a scene of the strip (`at`: the moment it shows).
+pub fn pick_scene(at: f32) {
+    p(|p| p.choosing = p.choosing.map(|_| true));
+    seek(at);
 }
 
 fn seek_step() -> f32 {
@@ -816,16 +1023,19 @@ fn start_frames(duration: f64) {
         return;
     }
     let key: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-    frames::start(gen, url.clone(), crate::companion::media_url(&url), duration, if key.is_empty() { gen.to_string() } else { key });
+    let sprites = if p(|p| p.torrent.is_some()) { None } else { crate::companion::media_url(&url) };
+    frames::start(gen, url.clone(), sprites, duration, if key.is_empty() { gen.to_string() } else { key });
     if let Some(app) = app() {
         app.set_previews(true);
-        app.set_ai_available(crate::companion::url().is_some() && crate::companion::media_url(&url).is_some());
     }
 }
 
 /// The pointer is over the seek bar at `seconds`.
 pub fn preview_at(seconds: f32) {
     p(|p| p.preview_at = Some(seconds as f64));
+    if frames::time_of(seconds as f64).is_none() {
+        frames::want(&[seconds as f64]);
+    }
     if let Some(app) = app() {
         app.set_preview_frame(frames::at(seconds as f64).map(slint::Image::from_rgba8).unwrap_or_default());
     }
@@ -837,7 +1047,8 @@ fn show_strip(center: f64) {
         return;
     }
     p(|p| {
-        p.strip_until = Some(Instant::now() + Duration::from_millis(1800));
+        let stay = if p.choosing.is_some() { Duration::from_secs(24 * 3600) } else { Duration::from_millis(1800) };
+        p.strip_until = Some(Instant::now() + stay);
         p.strip_center = center;
     });
     fill_strip();
@@ -851,10 +1062,18 @@ fn fill_strip() {
     }
     let duration = app.get_duration() as f64;
     let step = frames::BUCKET;
+    let inside = |t: &f64| *t >= 0.0 && (duration <= 0.0 || *t <= duration);
+    // The scene in the middle is the one being chosen: it goes first.
+    let wanted: Vec<f64> = [0.0, 1.0, -1.0, 2.0, -2.0].iter().map(|i| center + i * step).filter(inside).collect();
+    frames::want(&wanted);
     let list: Vec<crate::Frame> = (-2..=2)
         .map(|i| (center + i as f64 * step, i == 0))
-        .filter(|(t, _)| *t >= 0.0 && (duration <= 0.0 || *t <= duration))
-        .map(|(t, current)| crate::Frame { image: frames::at(t).map(slint::Image::from_rgba8).unwrap_or_default(), time: t as f32, current })
+        .filter(|(t, _)| inside(t))
+        .map(|(t, current)| crate::Frame {
+            image: frames::at(t).map(slint::Image::from_rgba8).unwrap_or_default(),
+            time: frames::time_of(t).unwrap_or(t) as f32,
+            current,
+        })
         .collect();
     app.set_strip(ModelRc::new(VecModel::from(list)));
     app.set_strip_visible(true);
@@ -878,15 +1097,45 @@ fn start_segments(duration_ms: f64) {
     let Some(episode) = p(|p| p.video_id.clone()).filter(|v| segments::parse_episode(v).is_some()) else { return };
     let gen = GENERATION.load(Ordering::SeqCst);
     let media = p(|p| crate::companion::media_url(&p.url));
-    crate::runtime().spawn(segments::remote(episode, duration_ms, media, move |found, _detection| {
+    crate::runtime().spawn(segments::remote(episode, duration_ms, media, move |found, detection| {
         let _ = slint::invoke_from_event_loop(move || {
             if GENERATION.load(Ordering::SeqCst) == gen {
-                p(|p| p.remote_segments = found);
+                p(|p| {
+                    p.remote_segments = found;
+                    p.segments_asked = detection != "queued" && detection != "running";
+                });
                 refresh_marks();
             }
         });
     }));
     refresh_marks();
+}
+
+/// Nobody knows this episode's intro: the app listens for it, along with the film.
+fn start_intro(position: f64, duration: f64) {
+    let ready = p(|p| p.segments_asked && !p.intro_started && !p.live);
+    if !ready || !settings::get().find_intros || position * 1000.0 > intro::WITHIN_MS as f64 {
+        return;
+    }
+    p(|p| p.intro_started = true);
+    let Some(episode) = p(|p| p.video_id.clone()).filter(|v| segments::parse_episode(v).is_some()) else { return };
+    if p(|p| p.segments.iter().any(|s| s.kind == "intro")) {
+        return;
+    }
+    let gen = GENERATION.load(Ordering::SeqCst);
+    let media = p(|p| p.url.clone());
+    let audio = mpv().and_then(|m| m.get_i64("aid"));
+    let dir = subtitle_dir().join(gen.to_string());
+    std::thread::spawn(move || {
+        let stale = || GENERATION.load(Ordering::SeqCst) != gen;
+        intro::listen(&episode, &media, duration * 1000.0, audio, &dir, &stale, |found| {
+            let _ = slint::invoke_from_event_loop(move || {
+                if GENERATION.load(Ordering::SeqCst) == gen {
+                    p(|p| p.heard_segments = vec![found]);
+                }
+            });
+        });
+    });
 }
 
 fn segment_label(kind: &str) -> String {
@@ -927,6 +1176,9 @@ pub fn mark_segment(kind: &str, what: i32) {
             let start = p(|p| p.mark_starts.remove(kind)).or_else(|| p(|p| p.segments.iter().find(|s| s.kind == kind).map(|s| s.start)));
             match start {
                 Some(start) if now > start + 1000.0 => {
+                    if kind == "intro" {
+                        intro::mark(&episode, start, now);
+                    }
                     segments::save_mark(&episode, kind, Some((start, now)));
                     toast(&trf("{} marcado.", &[&segment_label(kind)]));
                 }
@@ -938,12 +1190,13 @@ pub fn mark_segment(kind: &str, what: i32) {
                 p.mark_starts.remove(kind);
                 p.remote_segments.retain(|s| s.kind != kind);
                 p.core_segments.retain(|s| s.kind != kind);
+                p.heard_segments.retain(|s| s.kind != kind);
             });
             segments::save_mark(&episode, kind, None);
         }
     }
     let local = segments::local_marks(&episode);
-    p(|p| p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments]));
+    p(|p| p.segments = segments::merge(&[&local, &p.remote_segments, &p.core_segments, &p.heard_segments]));
     refresh_marks();
 }
 
@@ -1075,6 +1328,9 @@ pub fn key(text: &str) {
     use slint::platform::Key;
     let is = |k: Key| text == char::from(k).to_string();
     let app = app();
+    if (is(Key::Return) && choose_scene(true)) || (is(Key::Escape) && choose_scene(false)) {
+        return;
+    }
     if is(Key::Escape) {
         if p(|p| p.fullscreen) {
             toggle_fullscreen();
@@ -1106,8 +1362,8 @@ pub fn key(text: &str) {
         "play_pause" => toggle_pause(),
         "back" if p(|p| p.live) => {}
         "forward" if p(|p| p.live) => {}
-        "back" => skip(-seek_step()),
-        "forward" => skip(seek_step()),
+        "back" => browse(-seek_step()),
+        "forward" => browse(seek_step()),
         "volume_up" => set_volume(volume + 5.0),
         "volume_down" => set_volume(volume - 5.0),
         "mute" => toggle_mute(),
@@ -1414,6 +1670,11 @@ fn preferred_language() -> String {
 
 pub fn select_subtitle_language(lang: &str) {
     save_pref("subtitles", lang);
+    p(|p| {
+        if let Some(tx) = &p.subs.request {
+            let _ = tx.send(Some(lang.to_owned()));
+        }
+    });
     if lang == "off" {
         if let Some(mpv) = mpv() {
             mpv.set_string("sid", "no");
@@ -1498,13 +1759,25 @@ fn post(gen: u64, update: SubUpdate) {
     });
 }
 
+fn secondary_language() -> Option<String> {
+    backend::view("ctx")["settingsAll"]["secondarySubtitlesLanguage"].as_str()
+        .filter(|s| !s.is_empty() && *s != "off")
+        .map(|s| languages::preferred(Some(s)))
+}
+
 fn start_subtitles(duration_ms: i64) {
+    let primary = preferred_language();
+    let secondary = secondary_language();
+    let (tx, mut requests) = tokio::sync::watch::channel(None::<String>);
+    p(|p| p.subs.request = Some(tx));
     let gen = GENERATION.load(Ordering::SeqCst);
     let (url, candidates, video, filename, torrent) =
         p(|p| (p.url.clone(), p.subs.candidates.clone(), p.video_id.clone(), p.filename.clone(), p.torrent.is_some()));
     let audio = mpv().and_then(|m| m.get_i64("aid"));
     let service = settings::get().subgen_url;
     let dir = subtitle_dir().join(gen.to_string());
+    let position_ms = (mpv().and_then(|m| m.get_f64("time-pos")).unwrap_or(0.0) * 1000.0) as i64;
+    let sync = settings::get().sync_subtitles;
     on_subtitles(SubUpdate::Status(tr("Alinhando as legendas à fala do vídeo…")));
     {
         let candidates = candidates.clone();
@@ -1527,22 +1800,54 @@ fn start_subtitles(duration_ms: i64) {
         let stale = || GENERATION.load(Ordering::SeqCst) != gen;
         // A torrent playing here is read fastest by the app itself: Subgen
         // would fetch the same pieces over HTTP and compete with playback.
-        let companion = if torrent { None } else { subtitles::companion_speech(&service, &url, duration_ms).await };
+        let (companion, humans) = tokio::join!(
+            async { if torrent || !sync { None } else { subtitles::companion_speech(&service, &url, duration_ms).await } },
+            async {
+                match video.as_deref() {
+                    Some(id) => subtitles::human(&service, id, duration_ms, filename.as_deref()).await,
+                    None => vec![],
+                }
+            },
+        );
         let windows = match companion {
             Some(w) => Some(w),
-            None if !stale() => {
+            None if sync && !stale() => {
+                // The subtitles say where to listen: those of the language that will show.
+                let mut chosen = Vec::new();
+                for round in 0..80 {
+                    let mut all = humans.clone();
+                    all.extend(candidates.lock().unwrap().iter().cloned());
+                    let of = |lang: &String| all.iter().filter(|c| languages::key(&c.lang) == *lang).cloned().collect::<Vec<_>>();
+                    chosen = of(&primary);
+                    if chosen.is_empty() {
+                        chosen = secondary.as_ref().map(of).unwrap_or_default();
+                    }
+                    if chosen.is_empty() && round >= 20 {
+                        // Only in other languages: they tell the timing just as well.
+                        chosen = all;
+                    }
+                    if !chosen.is_empty() || stale() {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                let texts = subtitles::anchor_texts(&chosen).await;
                 let (url, dir) = (url.clone(), dir.clone());
-                tokio::task::spawn_blocking(move || subtitles::local_speech(&url, duration_ms, audio, &dir)).await.ok().flatten()
+                tokio::task::spawn_blocking(move || {
+                    let stale = || GENERATION.load(Ordering::SeqCst) != gen;
+                    let near = if texts.is_empty() { None } else { subtitles::listen(&url, duration_ms, position_ms, &texts, audio, &dir, &stale) };
+                    // All over the video only when that was not enough.
+                    near.or_else(|| if stale() { None } else { subtitles::local_speech(&url, duration_ms, audio, &dir, &stale) })
+                })
+                .await
+                .ok()
+                .flatten()
             }
             None => None,
         };
         if stale() {
             return;
         }
-        let humans = match video.as_deref() {
-            Some(id) => subtitles::human(&service, id, duration_ms, filename.as_deref()).await,
-            None => vec![],
-        };
         let Some(windows) = windows else {
             // Wait a little for the addons' subtitles, then offer them as they are.
             tokio::time::sleep(Duration::from_secs(5)).await;
@@ -1553,15 +1858,28 @@ fn start_subtitles(duration_ms: i64) {
         };
         let mut checker = subtitles::Checker::new(subtitles::Alignment::new(duration_ms, windows), dir);
         // Addons answer at different times: check again as more arrive.
-        for round in 0..8 {
+        let mut round = 0;
+        loop {
             if stale() {
                 return;
             }
             let mut all = humans.clone();
             all.extend(candidates.lock().unwrap().iter().cloned());
-            let synced = checker.check(&all).await;
-            post(gen, SubUpdate::Synced(synced, all, round == 7));
-            tokio::time::sleep(Duration::from_secs(15)).await;
+            let requested = requests.borrow_and_update().clone();
+            let wanted = requested.as_ref().unwrap_or(&primary);
+            let target = if requested.is_none() && wanted != "off" && !all.iter().any(|c| languages::key(&c.lang) == *wanted) {
+                secondary.as_ref().unwrap_or(wanted)
+            } else {
+                wanted
+            };
+            let selected: Vec<_> = all.iter().filter(|c| target != "off" && languages::key(&c.lang) == *target).cloned().collect();
+            let synced = checker.check(&selected).await;
+            post(gen, SubUpdate::Synced(synced, all, round >= 7));
+            // After discovery, sleep until a manual selection or player teardown.
+            tokio::select! {
+                changed = requests.changed() => if changed.is_err() { return; },
+                _ = tokio::time::sleep(Duration::from_secs(15)), if round < 7 => round += 1,
+            }
         }
     });
 }
@@ -1593,11 +1911,8 @@ fn on_subtitles(update: SubUpdate) {
             let count = synced.len();
             p(|p| {
                 p.subs.synced = synced;
+                p.subs.no_speech = true;
                 p.subs.unsynced = all;
-                // Over: languages where nothing fit keep their subtitles as they are.
-                if done {
-                    p.subs.no_speech = true;
-                }
                 p.subs.status = match (count, done) {
                     (0, true) => tr("Nenhuma legenda dos addons encaixou neste vídeo."),
                     (0, false) => tr("Alinhando as legendas à fala do vídeo…"),
@@ -1606,7 +1921,10 @@ fn on_subtitles(update: SubUpdate) {
             });
             // The best one in the account's language, unless the user picked.
             if !p(|p| p.subs.user_chose) && count > 0 {
-                let preferred = preferred_language();
+                let mut preferred = preferred_language();
+                if preferred != "off" && !p(|p| p.subs.unsynced.iter().any(|c| languages::key(&c.lang) == preferred)) {
+                    preferred = secondary_language().unwrap_or(preferred);
+                }
                 let best = p(|p| {
                     p.subs
                         .synced
@@ -1643,7 +1961,10 @@ fn pick_unsynced() {
     if p(|p| p.subs.user_chose || !p.subs.chosen.is_empty()) {
         return;
     }
-    let preferred = preferred_language();
+    let mut preferred = preferred_language();
+    if preferred != "off" && !p(|p| p.subs.unsynced.iter().any(|c| languages::key(&c.lang) == preferred)) {
+        preferred = secondary_language().unwrap_or(preferred);
+    }
     if synced_languages().contains(&preferred) {
         return;
     }
@@ -1873,48 +2194,30 @@ pub fn set_xray(on: bool) {
     }
 }
 
+/// How long a video plays before X-Ray learns its cast, so that a pause only
+/// has to look at the picture.
+const XRAY_AHEAD: Duration = Duration::from_secs(20);
+
 /// While paused for a moment: the cast, then who is in the frame.
-fn xray_tick(paused: bool, position: f64) {
+fn xray_tick(paused: bool, position: f64, waiting: bool) {
     let Some(app) = app() else { return };
-    if !paused || !app.get_xray_on() || p(|p| p.live) {
+    if !app.get_xray_on() || p(|p| p.live) {
+        return;
+    }
+    if !paused {
         p(|p| p.xray.paused_since = None);
+        if waiting {
+            p(|p| p.xray.playing_since = None);
+        } else if p(|p| p.xray.playing_since.get_or_insert_with(Instant::now).elapsed()) > XRAY_AHEAD {
+            load_cast();
+        }
         return;
     }
     let since = p(|p| *p.xray.paused_since.get_or_insert_with(Instant::now));
     if since.elapsed() < Duration::from_millis(600) {
         return;
     }
-    let meta = p(|p| p.meta.clone());
-    if !meta.id.starts_with("tt") {
-        return;
-    }
-    if !p(|p| p.xray.loaded || p.xray.loading) {
-        p(|p| p.xray.loading = true);
-        let gen = GENERATION.load(Ordering::SeqCst);
-        let video = p(|p| p.video_id.clone());
-        let animation = xray::is_animation(&meta.genres);
-        let dubbed = animation && audio_is_portuguese();
-        crate::runtime().spawn(async move {
-            let mut cast = xray::cast(&meta.kind, &meta.id, video.as_deref(), &meta.billing, dubbed).await;
-            if dubbed {
-                let roles = xray::dubbing(&meta.id, &meta.name, &meta.kind).await;
-                cast = xray::with_dubbing(cast, &roles);
-            }
-            let _ = slint::invoke_from_event_loop(move || {
-                if GENERATION.load(Ordering::SeqCst) != gen {
-                    return;
-                }
-                p(|p| {
-                    p.xray.cast = cast;
-                    p.xray.loaded = true;
-                    p.xray.loading = false;
-                    p.xray.animation = animation;
-                });
-                show_xray();
-            });
-        });
-        return;
-    }
+    load_cast();
     let second = position as u64;
     let (loaded, animation, asked, has_cast) = p(|p| (p.xray.loaded, p.xray.animation, p.xray.asked, !p.xray.cast.is_empty()));
     if !loaded || !has_cast {
@@ -1923,25 +2226,87 @@ fn xray_tick(paused: bool, position: f64) {
     if !app.get_xray_visible() {
         show_xray();
     }
-    // Faces: not for animation, once per paused second.
-    if animation || asked == Some(second) {
+    // Faces: not for animation, once per paused second (and not in the middle of a seek).
+    if animation || waiting || asked == Some(second) {
         return;
     }
-    let Some(media) = p(|p| crate::companion::media_url(&p.url)) else { return };
     p(|p| {
         p.xray.asked = Some(second);
         p.xray.scene.clear();
     });
     let cast = p(|p| p.xray.cast.clone());
+    let media = p(|p| crate::companion::media_url(&p.url));
     let gen = GENERATION.load(Ordering::SeqCst);
+    // The picture on screen, as the player already has it.
+    let picture = settings::cache_dir().join("xray-scene.jpg");
+    let _ = std::fs::create_dir_all(settings::cache_dir());
+    let _ = std::fs::remove_file(&picture);
+    if let Some(mpv) = mpv() {
+        mpv.command(&["screenshot-to-file", &picture.to_string_lossy(), "video"]);
+    }
     crate::runtime().spawn(async move {
-        let scene = xray::faces(&media, (position * 1000.0) as u64, &cast).await.unwrap_or_default();
+        let image = tokio::task::spawn_blocking(move || {
+            let image = image::open(&picture).ok();
+            let _ = std::fs::remove_file(&picture);
+            image
+        })
+        .await
+        .ok()
+        .flatten();
+        let found = match image {
+            Some(image) => faces::on_screen(image, &cast).await,
+            None => None,
+        };
+        let scene = match (found, media) {
+            (Some(scene), _) => scene,
+            // The app could not look: the companion service, if there is one.
+            (None, Some(media)) => xray::faces(&media, (position * 1000.0) as u64, &cast).await.unwrap_or_default(),
+            (None, None) => vec![],
+        };
         let _ = slint::invoke_from_event_loop(move || {
             if GENERATION.load(Ordering::SeqCst) == gen && p(|p| p.xray.asked) == Some(second) {
                 p(|p| p.xray.scene = scene);
-                show_xray();
+                // Playing again by now: kept for the next pause at this second.
+                if p(|p| p.xray.paused_since.is_some()) {
+                    show_xray();
+                }
             }
         });
+    });
+}
+
+/// The title's cast, once per video, and then their faces.
+fn load_cast() {
+    let meta = p(|p| p.meta.clone());
+    if !meta.id.starts_with("tt") || p(|p| p.xray.loaded || p.xray.loading) {
+        return;
+    }
+    p(|p| p.xray.loading = true);
+    let gen = GENERATION.load(Ordering::SeqCst);
+    let video = p(|p| p.video_id.clone());
+    let animation = xray::is_animation(&meta.genres);
+    let dubbed = animation && audio_is_portuguese();
+    crate::runtime().spawn(async move {
+        let mut cast = xray::cast(&meta.kind, &meta.id, video.as_deref(), &meta.billing, dubbed).await;
+        if dubbed {
+            let roles = xray::dubbing(&meta.id, &meta.name, &meta.kind).await;
+            cast = xray::with_dubbing(cast, &roles);
+        }
+        let members = cast.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            p(|p| {
+                p.xray.cast = cast;
+                p.xray.loaded = true;
+                p.xray.loading = false;
+                p.xray.animation = animation;
+            });
+        });
+        if !animation && GENERATION.load(Ordering::SeqCst) == gen {
+            faces::learn(&members).await;
+        }
     });
 }
 

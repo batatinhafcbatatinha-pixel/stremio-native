@@ -7,10 +7,13 @@ mod avatar;
 mod backend;
 mod companion;
 mod extras;
+mod faces;
+mod flags;
 mod frames;
 mod i18n;
 mod images;
 mod integrations;
+mod intro;
 mod languages;
 mod lists;
 mod live;
@@ -18,6 +21,7 @@ mod mpv;
 mod party;
 mod player;
 mod screens;
+mod seasons;
 mod segments;
 mod settings;
 mod shortcuts;
@@ -42,6 +46,12 @@ slint::include_modules!();
 /// The async runtime (the core's, shared: one pool of threads for everything).
 pub fn runtime() -> &'static tokio::runtime::Runtime {
     &stremio_mobile::app::env::TOKIO
+}
+
+/// "Termina às 22:47", with this much left and playing from now.
+pub fn ends_at(seconds: f64) -> String {
+    let end = chrono::Local::now() + chrono::Duration::milliseconds((seconds.max(0.0) * 1000.0) as i64);
+    i18n::trf("Termina às {}", &[&end.format("%H:%M").to_string()])
 }
 
 pub fn clock(seconds: f32) -> String {
@@ -141,15 +151,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // A window that fits the screen (the default size is taller than small laptop screens).
+    // A window that fits the screen (the default size is taller than small laptop
+    // screens), once it exists: 50 ms after the start it may not yet.
     {
         let weak = app.as_weak();
         let saved = config.window.is_some();
-        slint::Timer::single_shot(Duration::from_millis(50), move || {
+        let maximized = config.maximized;
+        let timer = Rc::new(slint::Timer::default());
+        let keep = timer.clone();
+        let mut tries = 0;
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
             use slint::winit_030::{winit, WinitWindowAccessor};
+            tries += 1;
             let Some(app) = weak.upgrade() else { return };
-            app.window().with_winit_window(|w: &winit::window::Window| {
-                let Some(monitor) = w.current_monitor() else { return };
+            let done = app.window().with_winit_window(|w: &winit::window::Window| {
+                if maximized || w.is_maximized() {
+                    return true;
+                }
+                let Some(monitor) = w.current_monitor() else { return false };
                 let (mp, ms) = (monitor.position(), monitor.size());
                 let outer = w.outer_size();
                 let position = w.outer_position().unwrap_or_default();
@@ -158,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     && position.x + outer.width as i32 <= mp.x + ms.width as i32
                     && position.y + outer.height as i32 <= mp.y + ms.height as i32;
                 if saved && fits {
-                    return;
+                    return true;
                 }
                 let width = (ms.width as f64 * 0.9).min(outer.width.max(1280) as f64) as u32;
                 let height = (ms.height as f64 * 0.86).min(outer.height.max(760) as f64) as u32;
@@ -166,7 +185,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let x = mp.x + (ms.width as i32 - width as i32) / 2;
                 let y = mp.y + ((ms.height as i32 - height as i32) / 2 - 20).max(0);
                 w.set_outer_position(winit::dpi::PhysicalPosition::new(x, y));
+                true
             });
+            if done == Some(true) || tries > 200 {
+                keep.stop();
+            }
         });
     }
 
@@ -391,6 +414,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ticks.start(slint::TimerMode::Repeated, Duration::from_millis(250), player::tick);
     let link_poll = slint::Timer::default();
     link_poll.start(slint::TimerMode::Repeated, Duration::from_secs(3), screens::poll_link);
+    let ends = slint::Timer::default();
+    ends.start(slint::TimerMode::Repeated, Duration::from_secs(10), screens::show_ends);
     // The splash goes once the home has rows, or after a few seconds anyway.
     {
         let weak = app.as_weak();
@@ -530,6 +555,10 @@ fn wire(app: &App) {
     app.on_install_community(|url| backend::install_remote(&url));
     app.on_addon_type(|i| backend::remote_addons_type(i.max(0) as usize));
     app.on_uninstall_addon(|url| backend::uninstall_addon(&url));
+    app.on_disable_addon(|url, disabled| {
+        backend::set_addon_disabled(&url, disabled);
+        screens::refresh_addons();
+    });
     app.on_open_addon_page(|url| integrations::open_in_browser(&url));
 
     // Settings, account
@@ -545,6 +574,20 @@ fn wire(app: &App) {
         let mode = screens::ANIME4K.get(i.max(0) as usize).map(|(k, _)| *k).unwrap_or("off");
         settings::update(|s| s.anime4k = mode.into());
         player::set_anime4k(mode);
+    });
+    app.on_set_sharpness(|i| {
+        let level = screens::SHARPNESS.get(i.max(0) as usize).map_or("off", |(k, _)| *k);
+        settings::update(|s| s.sharpness = level.into());
+        player::set_sharpness(level);
+    });
+    app.on_set_debanding(|i| {
+        let level = screens::DEBANDING.get(i.max(0) as usize).map_or("normal", |(k, _)| *k);
+        settings::update(|s| s.debanding = level.into());
+        player::set_debanding(level);
+    });
+    app.on_set_own_shaders(|on| {
+        settings::update(|s| s.own_shaders = on);
+        player::set_own_shaders(on);
     });
     app.on_set_hardware_decoding(|on| {
         settings::update(|s| s.hardware_decoding = on);
@@ -570,8 +613,9 @@ fn wire(app: &App) {
 
     // Player
     app.on_toggle_pause(player::toggle_pause);
-    app.on_seek(player::seek);
+    app.on_seek(player::seek_bar);
     app.on_skip(player::skip);
+    app.on_pick_scene(player::pick_scene);
     app.on_set_volume(player::set_volume);
     app.on_toggle_mute(player::toggle_mute);
     app.on_select_audio(|id| player::select_audio(&id));
@@ -599,6 +643,9 @@ fn wire(app: &App) {
     app.on_load_subtitle(|text| player::load_subtitle(&text));
     app.on_pick_subtitle_file(player::pick_subtitle_file);
     app.on_set_xray(player::set_xray);
+    app.on_set_scenes(|on| settings::update(|s| s.scenes = on));
+    app.on_set_sync_subtitles(|on| settings::update(|s| s.sync_subtitles = on));
+    app.on_set_find_intros(|on| settings::update(|s| s.find_intros = on));
     app.on_channel_step(live::step);
     app.on_tune(|item| live::tune(&item.id));
 
@@ -633,6 +680,13 @@ fn wire(app: &App) {
     app.on_set_language(extras::set_language);
     app.on_set_theme(extras::set_theme);
     app.on_load_theme_link(|url| extras::load_theme_link(&url));
+    app.on_set_cache_mib(|size| {
+        let size = size.clamp(32, 512);
+        settings::update(|s| s.cache_mib = size as u32);
+        if let Some(app) = screens::app() {
+            app.set_cache_mib(size);
+        }
+    });
     app.on_set_seek_step(|step| {
         let step = step.clamp(1, 30);
         settings::update(|s| s.seek_step = step as u32);

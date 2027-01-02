@@ -4,7 +4,7 @@
 
 The desktop app of the Stremio fork, for Windows, Linux and macOS. It's a native Rust program: no browser engine, no web interface and no Node.js. The interface is [Slint](https://slint.dev), the logic is stremio-core, the same as in the other apps, and video is played by mpv. Torrents are streamed inside the app, so you don't need a separate streaming server.
 
-It has the same features as the [web fork](https://github.com/batatinhafcbatatinha-pixel/stremio-web). Several of them use [stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen) when it's running, and everything still works without it.
+It has the same features as the [web fork](https://github.com/batatinhafcbatatinha-pixel/stremio-web). Only AI subtitles, subtitles made by people and watch party need [stremio-subgen](https://github.com/batatinhafcbatatinha-pixel/stremio-subgen) on the PC; the rest runs in the app.
 
 ## Install
 
@@ -18,7 +18,7 @@ It can sit next to an official Stremio install.
 
 ## X-Ray
 
-Pause and the people on screen show up with photo, actor and character. For animation you get the voice cast, plus the Brazilian dub when the audio is dubbed.
+Pause and the people on screen show up with photo, actor and character. The app recognizes the faces by itself. For animation you get the voice cast, plus the Brazilian dub when the audio is dubbed.
 
 ![X-Ray on pause, in the TV app](docs/img/xray.jpg)
 
@@ -44,10 +44,12 @@ Stremio's themes, the fork's (Cinema, AMOLED, Shinobi, Código, Vila da Folha) o
 
 ## Everything else
 
-- Skip recap, intro and credits, and jump to the next episode from the credits. You can mark them yourself in the player.
+- Skip recap, intro and credits, from the public databases or found by the sound of the episodes, and jump to the next episode from the credits. You can mark them yourself in the player.
 - Subtitles that stay in sync, subtitles made by people, from a file (drag and drop works) or a link, and AI subtitles.
 - Audio and subtitle language remembered per series or film.
 - Best match sorting for sources, and the next source in the same language when one fails.
+- Flags on each source for its audio languages, read from what the addon wrote. When it says nothing, the title's original language is used (Wikidata).
+- Turn an addon off without removing it, and see which ones didn't answer.
 - Technical panel, HDR passthrough or tone mapping, speed from 0.25x to 3x, seek steps from 1 to 30 seconds, A-B repeat, frame by frame and shortcuts you can change.
 - Anime4K (modes A, B, C and their fast versions), hardware decoding and your own `mpv.conf`.
 - Miniplayer, picture in picture and fullscreen.
@@ -56,6 +58,11 @@ Stremio's themes, the fork's (Cinema, AMOLED, Shinobi, Código, Vila da Folha) o
 - `magnet:`, `stremio://`, `.torrent` files and video files open in the running window.
 - Tray icon, Discord Rich Presence, external player (VLC) and update check.
 - Portuguese or English, following the system or Settings.
+- Seasonal themes with lights and drawings (Christmas, New Year and others), which come on by themselves on the date.
+- Torrents whose seeders right now can't keep up with the file are left out of the list, and one that sends next to nothing for 45 seconds gives way to the next.
+- The time the film ends, on its page and in the player.
+- The other films of the same franchise on the film page.
+- Sharpness, colour banding removal and your own shaders (`.glsl` files in the data folder's `shaders`).
 
 ## Files
 

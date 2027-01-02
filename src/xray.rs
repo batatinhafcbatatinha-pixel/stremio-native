@@ -1,6 +1,6 @@
 //! X-Ray on pause: who is in the scene. The cast comes from TVmaze (series,
-//! with the episode's guests) or Wikidata (films); the companion service
-//! compares the paused frame's faces with the cast photos. Animation has no
+//! with the episode's guests) or Wikidata (films); the app compares the paused
+//! frame's faces with the cast photos (faces.rs), else the companion service. Animation has no
 //! faces: its voices are listed instead, with the Brazilian dub from the
 //! Dublagem Wiki when the audio is Portuguese. Same sources as the web and TV.
 
@@ -17,6 +17,7 @@ pub struct Member {
     pub actor: String,
     pub character: Option<String>,
     pub photo: Option<String>,
+    #[serde(default)]
     pub guest: bool,
     pub dubber: Option<String>,
 }
@@ -63,15 +64,8 @@ fn from_tvmaze(credit: &Value, guest: bool) -> Option<Member> {
 async fn series_cast(imdb: &str, season: Option<u32>, episode: Option<u32>) -> Vec<Member> {
     let Some(show) = get(&format!("https://api.tvmaze.com/lookup/shows?imdb={imdb}")).await else { return vec![] };
     let Some(id) = show["id"].as_i64() else { return vec![] };
-    let main: Vec<Member> = get(&format!("https://api.tvmaze.com/shows/{id}/cast")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|c| from_tvmaze(c, false)).collect();
-    let mut guests = vec![];
-    if let (Some(s), Some(e)) = (season, episode) {
-        if let Some(found) = get(&format!("https://api.tvmaze.com/shows/{id}/episodebynumber?season={s}&number={e}")).await {
-            if let Some(eid) = found["id"].as_i64() {
-                guests = get(&format!("https://api.tvmaze.com/episodes/{eid}/guestcast")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|c| from_tvmaze(c, true)).collect();
-            }
-        }
-    }
+    // The show's cast and the episode's guests at the same time.
+    let (main, guests) = tokio::join!(main_cast(id), guest_cast(id, season.zip(episode)));
     let mut all = main;
     for g in guests {
         if !all.iter().any(|m| m.actor == g.actor) {
@@ -79,6 +73,17 @@ async fn series_cast(imdb: &str, season: Option<u32>, episode: Option<u32>) -> V
         }
     }
     all
+}
+
+async fn main_cast(id: i64) -> Vec<Member> {
+    get(&format!("https://api.tvmaze.com/shows/{id}/cast")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|c| from_tvmaze(c, false)).collect()
+}
+
+async fn guest_cast(id: i64, episode: Option<(u32, u32)>) -> Vec<Member> {
+    let Some((s, e)) = episode else { return vec![] };
+    let Some(found) = get(&format!("https://api.tvmaze.com/shows/{id}/episodebynumber?season={s}&number={e}")).await else { return vec![] };
+    let Some(eid) = found["id"].as_i64() else { return vec![] };
+    get(&format!("https://api.tvmaze.com/episodes/{eid}/guestcast")).await.and_then(|v| v.as_array().cloned()).unwrap_or_default().iter().filter_map(|c| from_tvmaze(c, true)).collect()
 }
 
 fn sparql(query: &str) -> String {
@@ -130,16 +135,27 @@ pub async fn cast(kind: &str, imdb: &str, video: Option<&str>, billing: &[String
     } else {
         format!("{imdb}:{}", if dubbed { "pt" } else { "en" })
     };
-    let mut cache: BTreeMap<String, Cached> = crate::store::load("xray-cast");
+    let mut cache: BTreeMap<String, Cached> = crate::store::load("xray-cast-v3");
     if let Some(c) = cache.get(&key).filter(|c| crate::store::now() - c.at < CACHE_DAYS * 86400) {
         return c.cast.clone();
     }
-    let mut list = if kind == "series" { series_cast(imdb, season, episode).await } else { movie_cast(imdb, billing, dubbed).await };
+    let mut list = if kind == "series" { series_cast(imdb, season, episode).await } else { vec![] };
+    if list.is_empty() {
+        if let Some(base) = crate::companion::url() {
+            let body = json!({"imdbId": imdb, "billing": billing.iter().take(12).collect::<Vec<_>>(), "dubbed": dubbed});
+            if let Some(data) = crate::companion::post_json(&format!("{base}/xray/cast"), &body, 10).await {
+                list = serde_json::from_value(data).unwrap_or_default();
+            }
+        }
+    }
+    if list.is_empty() && kind != "series" {
+        list = movie_cast(imdb, billing, dubbed).await;
+    }
     list.truncate(MAX_CAST);
     if !list.is_empty() {
         cache.retain(|_, c| crate::store::now() - c.at < CACHE_DAYS * 86400);
         cache.insert(key, Cached { at: crate::store::now(), cast: list.clone() });
-        crate::store::save("xray-cast", &cache);
+        crate::store::save("xray-cast-v3", &cache);
     }
     list
 }

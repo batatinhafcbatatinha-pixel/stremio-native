@@ -9,6 +9,9 @@ use slint::Color;
 
 const BUILT_IN: &str = include_str!("../assets/themes.json");
 pub const URL_PREFIX: &str = "url:";
+/// This app's own look, by the name the other apps give theirs. An empty
+/// choice is automatic: the seasonal theme while there is one, else this look.
+pub const OWN_LOOK: &str = "stremio-tv";
 
 /// The colors the interface uses.
 #[derive(Clone, Debug, PartialEq)]
@@ -182,10 +185,30 @@ pub struct Theme {
 
 /// The built-in themes, this app's own look first.
 pub fn built_in() -> Vec<Theme> {
-    let mut list = vec![Theme { id: String::new(), name: "Stremio nativo".into(), json: Value::Null }];
+    let mut list = vec![Theme { id: OWN_LOOK.into(), name: "Stremio nativo".into(), json: Value::Null }];
     let themes: Vec<Value> = serde_json::from_str(BUILT_IN).unwrap_or_default();
     list.extend(themes.into_iter().filter_map(|t| Some(Theme { id: t["id"].as_str()?.to_owned(), name: t["name"].as_str()?.to_owned(), json: t })));
     list
+}
+
+/// The seasonal theme of a date.
+pub fn seasonal_on(date: chrono::NaiveDate) -> Option<String> {
+    built_in().into_iter().find(|t| crate::seasons::in_season(&t.json["season"], date)).map(|t| t.id)
+}
+
+/// The theme to show: the one chosen, or the season's, or this app's look.
+pub fn resolve(id: &str) -> String {
+    if id.is_empty() {
+        seasonal_on(crate::seasons::today()).unwrap_or_else(|| OWN_LOOK.into())
+    } else {
+        id.to_owned()
+    }
+}
+
+/// The themes to choose from: a seasonal one only in its season, or while shown.
+pub fn choices(shown: &str) -> Vec<Theme> {
+    let season = seasonal_on(crate::seasons::today());
+    built_in().into_iter().filter(|t| !t.json["season"].is_object() || t.id == shown || Some(&t.id) == season.as_ref()).collect()
 }
 
 /// The palette of a theme id (a link's theme from its saved JSON).

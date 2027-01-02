@@ -1,6 +1,6 @@
 [package]
 name = "stremio-native"
-version = "0.2.0"
+version = "0.4.0"
 edition = "2021"
 license = "GPL-2.0-only"
 description = "Stremio Fork desktop app: native Rust UI (Slint), stremio-core, libmpv, librqbit. No browser engine, no Node.js."
@@ -13,7 +13,7 @@ libloading = "0.8"
 glow = "0.16"
 # stremio-core and the native app core the Android app uses (actions in, JSON views out).
 stremio_mobile_core = { path = "../stremio-mobile/core", features = ["app"] }
-stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "8d63484ec1812cb97d12ef333dd96707264ddfc0", features = ["derive", "env-future-send"] }
+stremio-core = { git = "https://github.com/Stremio/stremio-core", rev = "5cddc90aa0a4ad28184422963a2aad42b63fe72c", features = ["derive", "env-future-send"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "fs"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "brotli", "json", "stream"] }
 futures = "0.3"
@@ -25,6 +25,9 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # Torrents without Node: librqbit streams the file to mpv over HTTP range requests
 # (default-tls: Windows SChannel and CNG, no C toolchain needed).
 librqbit = { version = "8", default-features = false, features = ["default-tls", "http-api", "tracing-subscriber-utils"] }
+# X-Ray's two face models (src/faces.rs), run by the CPU: pure Rust, no DLL.
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "random"] }
+rten-tensor = "0.28"
 discord-rich-presence = "0.2"
 # Watch party rooms of the companion service (plain ws:// on the local network).
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "handshake"] }

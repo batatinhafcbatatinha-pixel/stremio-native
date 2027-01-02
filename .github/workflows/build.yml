@@ -9,26 +9,26 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      systems:
+        description: JSON list of runners
+        type: string
 
 permissions:
   contents: read
 
 env:
-  CARGO_TERM_COLOR: always
+  CARGO_TERM_COLOR: never
 
 jobs:
   build:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-2025
-            package: stremio-native-windows-x64.zip
-          - os: ubuntu-24.04
-            package: stremio-native-linux-x86_64.tar.gz
-          - os: macos-15
-            package: stremio-native-macos-arm64.zip
+        os: ${{ fromJSON(inputs.systems || '["windows-2025", "ubuntu-24.04", "macos-15"]') }}
     runs-on: ${{ matrix.os }}
+    env:
+      PACKAGE: ${{ startsWith(matrix.os, 'windows') && 'stremio-native-windows-x64.zip' || startsWith(matrix.os, 'ubuntu') && 'stremio-native-linux-x86_64.tar.gz' || 'stremio-native-macos-arm64.zip' }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +71,8 @@ jobs:
       - name: Tests (Linux)
         if: runner.os == 'Linux'
         working-directory: stremio-native
-        run: cargo test --release
+        shell: bash
+        run: cargo test --release 2>&1 | tee ../build.log
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -79,12 +80,15 @@ jobs:
         shell: pwsh
         env:
           JOBS: "4"
-        run: ./package.ps1
+        run: |
+          ./package.ps1 2>&1 | Tee-Object -FilePath ../build.log
+          exit $LASTEXITCODE
 
       - name: Package (Linux, macOS)
         if: runner.os != 'Windows'
         working-directory: stremio-native
-        run: sh packaging/package.sh
+        shell: bash
+        run: sh packaging/package.sh 2>&1 | tee ../build.log
 
       - name: Open the packed app (Linux)
         if: runner.os == 'Linux'
@@ -112,9 +116,22 @@ jobs:
           cat "$log"
           grep -q "first frame" "$log"
 
+      # The errors on the run's page, readable without opening the log.
+      - name: Errors
+        if: failure()
+        shell: bash
+        run: |
+          [ -f build.log ] || exit 0
+          tr -d '\r\000' < build.log | grep -aE -A9 "^error|panicked at|FAILED|^ld:|undefined reference" | head -c 24000 > errors.txt
+          [ -s errors.txt ] || tail -n 40 build.log | tr -d '\r\000' > errors.txt
+          split -C 3800 errors.txt part.
+          for part in $(ls part.* | head -n 8); do
+            echo "::error::$(sed -e 's/%/%25/g' "$part" | awk '{printf "%s%%0A", $0}')"
+          done
+
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.package }}
-          path: stremio-native/dist/${{ matrix.package }}
+          name: ${{ env.PACKAGE }}
+          path: stremio-native/dist/${{ env.PACKAGE }}
           if-no-files-found: error
           retention-days: 7

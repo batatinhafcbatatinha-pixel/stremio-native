@@ -42,15 +42,8 @@ pub fn init(app: &App) {
     apply_theme(&config.theme, &config.theme_json);
     app.set_language_names(model_of(LANGUAGES.iter().map(|(_, n)| SharedString::from(*n)).collect()));
     app.set_language_index(LANGUAGES.iter().position(|(k, _)| *k == config.language).unwrap_or(0) as i32);
-    let mut names: Vec<SharedString> = themes::built_in().iter().map(|t| SharedString::from(t.name.as_str())).collect();
-    let mut index = themes::built_in().iter().position(|t| t.id == config.theme).unwrap_or(0) as i32;
-    if config.theme.starts_with(themes::URL_PREFIX) {
-        let name = serde_json::from_str::<serde_json::Value>(&config.theme_json).ok().and_then(|j| j["name"].as_str().map(str::to_owned)).unwrap_or_else(|| tr("Tema do link"));
-        names.push(name.into());
-        index = names.len() as i32 - 1;
-    }
-    app.set_theme_names(model_of(names));
-    app.set_theme_index(index);
+    show_theme_choices(app);
+    app.set_cache_mib(config.cache_mib.clamp(32, 512) as i32);
     app.set_seek_step(config.seek_step.clamp(1, 30) as i32);
     app.set_auto_fallback(config.auto_fallback);
     app.set_tone_mappings(model_of(TONE_MAPPINGS.iter().map(|(_, n)| SharedString::from(tr(n))).collect()));
@@ -73,9 +66,32 @@ pub fn refresh_settings() {
 
 // ---- Themes and language ----
 
+thread_local! {
+    /// The ids behind the names in the list, in its order.
+    static THEME_IDS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The list of themes, with the one in use (a theme from a link comes last).
+fn show_theme_choices(app: &App) {
+    let config = settings::get();
+    let shown = themes::resolve(&config.theme);
+    let list = themes::choices(&shown);
+    let mut names: Vec<SharedString> = list.iter().map(|t| SharedString::from(t.name.as_str())).collect();
+    let mut index = list.iter().position(|t| t.id == shown).unwrap_or(0) as i32;
+    THEME_IDS.with(|ids| *ids.borrow_mut() = list.into_iter().map(|t| t.id).collect());
+    if shown.starts_with(themes::URL_PREFIX) {
+        let name = serde_json::from_str::<serde_json::Value>(&config.theme_json).ok().and_then(|j| j["name"].as_str().map(str::to_owned)).unwrap_or_else(|| tr("Tema do link"));
+        names.push(name.into());
+        index = names.len() as i32 - 1;
+    }
+    app.set_theme_names(model_of(names));
+    app.set_theme_index(index);
+}
+
 fn apply_theme(id: &str, json: &str) {
     let Some(app) = app() else { return };
-    let p = themes::palette_for(id, json);
+    let id = themes::resolve(id);
+    let p = themes::palette_for(&id, json);
     let t = app.global::<crate::Theme>();
     t.set_bg(p.bg);
     t.set_panel(p.panel);
@@ -93,6 +109,15 @@ fn apply_theme(id: &str, json: &str) {
     t.set_seat(p.seat);
     t.set_stage(p.stage);
     t.set_light(p.light);
+    let art = crate::seasons::art(&id);
+    t.set_seasonal(art.is_some());
+    // None: the drawings leave the memory.
+    let art = art.unwrap_or_default();
+    t.set_lights(art.lights);
+    t.set_lights_right(art.lights_right);
+    t.set_texture(art.texture);
+    t.set_scene(art.scene);
+    t.set_logo(art.logo);
     window_theme(&app, p.light);
 }
 
@@ -134,15 +159,17 @@ fn theme_to_account(id: &str) {
 }
 
 pub fn set_theme(index: i32) {
-    let list = themes::built_in();
-    let Some(theme) = list.get(index.max(0) as usize) else { return };
-    let id = theme.id.clone();
+    // Past the list: the theme from a link, already in use.
+    let Some(id) = THEME_IDS.with(|ids| ids.borrow().get(index.max(0) as usize).cloned()) else { return };
     settings::update(|s| {
         s.theme = id.clone();
         s.theme_json.clear();
     });
     apply_theme(&id, "");
     theme_to_account(&id);
+    if let Some(app) = app() {
+        show_theme_choices(&app);
+    }
 }
 
 pub fn load_theme_link(url: &str) {
@@ -163,10 +190,7 @@ pub fn load_theme_link(url: &str) {
                 apply_theme(&id, &json);
                 theme_to_account(&id);
                 if let Some(app) = app() {
-                    let mut names: Vec<SharedString> = themes::built_in().iter().map(|t| SharedString::from(t.name.as_str())).collect();
-                    names.push(name.as_str().into());
-                    app.set_theme_index(names.len() as i32 - 1);
-                    app.set_theme_names(model_of(names));
+                    show_theme_choices(&app);
                 }
                 toast(&trf("Tema \"{}\" aplicado.", &[&name]));
             }
@@ -209,14 +233,14 @@ fn follow_account_theme(id: &str) {
     if id == settings::get().theme {
         return;
     }
-    if let Some(index) = themes::built_in().iter().position(|t| t.id == id) {
+    if themes::built_in().iter().any(|t| t.id == id) {
         settings::update(|s| {
             s.theme = id.to_owned();
             s.theme_json.clear();
         });
         apply_theme(id, "");
         if let Some(app) = app() {
-            app.set_theme_index(index as i32);
+            show_theme_choices(&app);
         }
     } else if let Some(url) = id.strip_prefix(themes::URL_PREFIX) {
         load_theme_link(url);
@@ -224,7 +248,7 @@ fn follow_account_theme(id: &str) {
         settings::update(|s| s.theme.clear());
         apply_theme("", "");
         if let Some(app) = app() {
-            app.set_theme_index(0);
+            show_theme_choices(&app);
         }
     }
 }
@@ -373,19 +397,26 @@ fn show_picks() {
     app.set_home_picks(model_of(rows));
 }
 
-/// "Similar titles" and "More from <director>" on a details page.
+/// The franchise, "Similar titles" and "More from <director>" on a details page.
 pub fn detail_rows(kind: &str, id: &str) {
     let (kind, id) = (kind.to_owned(), id.to_owned());
     let items = backend::library_entries();
     crate::runtime().spawn(async move {
-        let similar = taste::similar(&kind, &id, items.clone(), 12).await;
-        let director = if kind == "movie" { taste::more_from_director(&id, items, 20).await } else { (None, vec![]) };
+        let film = kind == "movie";
+        let (similar, director, franchise) = tokio::join!(
+            taste::similar(&kind, &id, items.clone(), 12),
+            async { if film { taste::more_from_director(&id, items.clone(), 20).await } else { (None, vec![]) } },
+            async { if film { taste::franchise(&id, items.clone()).await } else { vec![] } },
+        );
         let _ = slint::invoke_from_event_loop(move || {
             let Some(app) = app() else { return };
             if crate::screens::detail_meta().1 != id {
                 return;
             }
             let mut rows = Vec::new();
+            if !franchise.is_empty() {
+                rows.push(row(&tr("Da mesma franquia"), franchise.iter().map(pick_item).collect()));
+            }
             if !similar.is_empty() {
                 rows.push(row(&tr("Títulos parecidos"), similar.iter().map(pick_item).collect()));
             }
